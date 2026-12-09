@@ -2,9 +2,9 @@ package circuitbreaker_test
 
 import (
 	"context"
-	"testing"
-	"go.uber.org/goleak"
 	"github.com/gabrielima7/GopherCore/circuitbreaker"
+	"go.uber.org/goleak"
+	"testing"
 )
 
 func TestStateString_Unknown(t *testing.T) {
