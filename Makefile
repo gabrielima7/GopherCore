@@ -2,6 +2,12 @@
 
 export GOTOOLCHAIN ?= auto
 
+# Pinned versions of development tools (bump here to upgrade)
+GOLANGCI_LINT_VERSION := v2.16.0
+NILAWAY_VERSION := v0.0.0-20261207123437-be94db5d41cc
+GOSEC_VERSION := v2.30.0
+GOVULNCHECK_VERSION := v1.10.0
+
 # Default target
 all: audit
 
@@ -26,10 +32,10 @@ help:
 ## install-tools: Install golangci-lint, nilaway, gosec, govulncheck
 install-tools:
 	@echo "==> Installing development tools..."
-	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
-	go install go.uber.org/nilaway/cmd/nilaway@latest
-	go install github.com/securego/gosec/v2/cmd/gosec@latest
-	go install golang.org/x/vuln/cmd/govulncheck@latest
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	go install go.uber.org/nilaway/cmd/nilaway@$(NILAWAY_VERSION)
+	go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
+	go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	@echo "==> Done."
 
 ## fmt: Format all Go source files
@@ -45,7 +51,7 @@ vet:
 ## nilaway: Run NilAway static nil dereference analysis
 nilaway:
 	@echo "==> Running NilAway..."
-	@go install go.uber.org/nilaway/cmd/nilaway@latest
+	@go install go.uber.org/nilaway/cmd/nilaway@$(NILAWAY_VERSION)
 	@GOBIN_PATH="$$(go env GOBIN)"; \
 	if [ -z "$$GOBIN_PATH" ]; then \
 		GOBIN_PATH="$$(go env GOPATH)/bin"; \
@@ -55,7 +61,7 @@ nilaway:
 ## lint: Run golangci-lint + NilAway
 lint:
 	@echo "==> Running linters..."
-	@go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+	@go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	@GOBIN_PATH="$$(go env GOBIN)"; \
 	if [ -z "$$GOBIN_PATH" ]; then \
 		GOBIN_PATH="$$(go env GOPATH)/bin"; \
@@ -97,7 +103,7 @@ fuzz:
 ## security: Run gosec static security analysis
 security:
 	@echo "==> Running gosec..."
-	@go install github.com/securego/gosec/v2/cmd/gosec@latest
+	@go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
 	@GOBIN_PATH="$$(go env GOBIN)"; \
 	if [ -z "$$GOBIN_PATH" ]; then \
 		GOBIN_PATH="$$(go env GOPATH)/bin"; \
@@ -107,7 +113,7 @@ security:
 ## vulncheck: Run govulncheck dependency vulnerability check
 vulncheck:
 	@echo "==> Running govulncheck..."
-	@go install golang.org/x/vuln/cmd/govulncheck@latest
+	@go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	@GOBIN_PATH="$$(go env GOBIN)"; \
 	if [ -z "$$GOBIN_PATH" ]; then \
 		GOBIN_PATH="$$(go env GOPATH)/bin"; \
