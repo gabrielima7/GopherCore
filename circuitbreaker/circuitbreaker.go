@@ -146,6 +146,7 @@ type Breaker struct {
 	config Config
 
 	state            State
+	generation       uint64
 	failureCount     int
 	successCount     int
 	halfOpenRequests int
@@ -184,8 +185,12 @@ func New(cfg Config) *Breaker {
 // Internal Logic Deep-Dive: We use strongly typed integers to ensure switch statements cover all states during state transitions.
 func (b *Breaker) State() State {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.currentState()
+	state, notify := b.currentState()
+	b.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return state
 }
 
 // Execute protects the execution of the user-provided function fn.
@@ -215,12 +220,16 @@ func (b *Breaker) ExecuteContext(ctx context.Context, fn func() error) error {
 
 	// Evaluate the state lazily when traffic arrives. This prevents us from
 	// needing background worker goroutines to constantly evaluate timeout expirations.
-	state := b.currentState()
+	state, notify := b.currentState()
 
 	var isHalfOpenProbe bool
+	var probeGen uint64
 	switch state {
 	case StateOpen:
 		b.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
 		// Circuit is open, immediately fast-fail the request to prevent
 		// further strain on the failing underlying service.
 		return ErrCircuitOpen
@@ -229,41 +238,53 @@ func (b *Breaker) ExecuteContext(ctx context.Context, fn func() error) error {
 		// to test recovery without overwhelming the service.
 		if b.halfOpenRequests >= b.config.MaxHalfOpenRequests {
 			b.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
 			return ErrTooManyRequests
 		}
 		b.halfOpenRequests++
 		isHalfOpenProbe = true
+		probeGen = b.generation
 	}
 
 	// Deliberately drop the mutex before calling the external system. Holding it here
 	// would serialize all execution throughput, turning the breaker into an extreme bottleneck.
 	// Internal Logic Deep-Dive: We drop the `b.mu.Unlock()` lock here explicitly before executing `fn()`. If we held the lock while waiting for the downstream network call to finish, every single parallel HTTP request passing through this circuit breaker would execute sequentially, catastrophically destroying system concurrency and throughput.
 	b.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 
 	var err error
 	panicked := true
 
 	defer func() {
 		b.mu.Lock()
-		defer b.mu.Unlock()
 
-		if isHalfOpenProbe {
+		if isHalfOpenProbe && b.generation == probeGen && b.halfOpenRequests > 0 {
 			b.halfOpenRequests--
 		}
 
+		var onTransition func()
 		if panicked {
 			// A panic is considered a catastrophic failure,
 			// so we record it before the panic continues bubbling up.
-			b.recordFailure()
+			onTransition = b.recordFailure()
 		} else if err != nil {
 			// Client cancellation (context.Canceled) is an intentional client-side abort
 			// and does not indicate remote service degradation. Therefore, we do not
 			// count context.Canceled as a circuit breaker failure.
 			if !errors.Is(err, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
-				b.recordFailure()
+				onTransition = b.recordFailure()
 			}
 		} else {
-			b.recordSuccess()
+			onTransition = b.recordSuccess()
+		}
+		b.mu.Unlock()
+
+		if onTransition != nil {
+			onTransition()
 		}
 	}()
 
@@ -280,14 +301,15 @@ func (b *Breaker) ExecuteContext(ctx context.Context, fn func() error) error {
 // since the last failure. If so, it automatically transitions the state
 // to HalfOpen to allow probe requests.
 // Thread-safety: This function REQUIRES the Breaker's mutex to be strictly held by the caller to avoid panics.
-func (b *Breaker) currentState() State {
+func (b *Breaker) currentState() (State, func()) {
 	// Check if the circuit should automatically transition from Open to HalfOpen.
+	var notify func()
 	if b.state == StateOpen {
 		if time.Since(b.lastFailureTime) >= b.config.Timeout {
-			b.transitionTo(StateHalfOpen)
+			notify = b.transitionTo(StateHalfOpen)
 		}
 	}
-	return b.state
+	return b.state, notify
 }
 
 // recordSuccess updates internal statistics following a successful execution.
@@ -297,7 +319,7 @@ func (b *Breaker) currentState() State {
 // In the HalfOpen state, it increments the success count and transitions
 // back to Closed if the success threshold is met.
 // Thread-safety: This function REQUIRES the Breaker's mutex to be strictly held by the caller.
-func (b *Breaker) recordSuccess() {
+func (b *Breaker) recordSuccess() func() {
 	// A successful execution resets accumulated failure metrics differently
 	// depending on the active phase. In a tentative HalfOpen state, we require
 	// consistent consecutive successes before officially declaring the network healthy.
@@ -307,64 +329,64 @@ func (b *Breaker) recordSuccess() {
 	case StateHalfOpen:
 		b.successCount++
 		if b.successCount >= b.config.SuccessThreshold {
-			b.transitionTo(StateClosed)
+			return b.transitionTo(StateClosed)
 		}
 	}
+	return nil
 }
 
 // recordFailure updates internal statistics following a failed execution.
 // Purpose: Manages state transitions after a failed execution.
 //
-// Constraints: It records the time of the failure. In the Closed state, it increments the
-// failure count and transitions to Open if the threshold is reached.
+// Constraints: It records the time of the failure when active (Closed/HalfOpen).
+// In the Closed state, it increments the failure count and transitions to Open if the threshold is reached.
 // In the HalfOpen state, any failure immediately trips the circuit back to Open.
 // Thread-safety: This function REQUIRES the Breaker's mutex to be strictly held by the caller.
-func (b *Breaker) recordFailure() {
-	b.lastFailureTime = time.Now()
-
+func (b *Breaker) recordFailure() func() {
 	// Handle failures aggressively based on the current state. If in HalfOpen,
 	// even a single failure confirms the underlying service is still broken,
 	// immediately tripping the circuit back to Open to shield the network.
+	// Ignore late failures while already Open so in-flight requests do not extend the timeout.
 	switch b.state {
 	case StateClosed:
+		b.lastFailureTime = time.Now()
 		b.failureCount++
 		if b.failureCount >= b.config.FailureThreshold {
-			b.transitionTo(StateOpen)
+			return b.transitionTo(StateOpen)
 		}
 	case StateHalfOpen:
-		b.transitionTo(StateOpen)
+		b.lastFailureTime = time.Now()
+		return b.transitionTo(StateOpen)
 	}
+	return nil
 }
 
 // transitionTo safely changes the circuit breaker's state to newState,
 // resetting all internal tracking counters (failures, successes, half-open requests).
 // Purpose: Applies a complete internal state transition.
 //
-// Constraints: If a state change callback is configured, it is invoked synchronously.
+// Constraints: Returns an optional notification closure to be invoked after releasing b.mu.
 // Thread-safety: This function REQUIRES the Breaker's mutex to be strictly held by the caller.
-func (b *Breaker) transitionTo(newState State) {
+func (b *Breaker) transitionTo(newState State) func() {
 	if b.state == newState {
-		return
+		return nil
 	}
 
 	// Save the old state, assign the new state, and then reset all volatile
 	// metrics tracking historical behavior so that the new phase starts cleanly.
 	from := b.state
 	b.state = newState
+	b.generation++
 	b.failureCount = 0
 	b.successCount = 0
 	b.halfOpenRequests = 0
 
-	if b.config.OnStateChange != nil {
-		b.config.OnStateChange(from, to(newState))
+	cb := b.config.OnStateChange
+	if cb == nil {
+		return nil
 	}
+	return func() { cb(from, newState) }
 }
-
-// to is an internal helper that simply returns the provided State value.
-// Purpose: It is used to bypass variable shadowing issues in closure contexts.
-// Constraints: Must only be used internally.
-// Thread-safety: Pure function.
-func to(s State) State { return s }
 
 // Reset restores the circuit breaker to its closed state, clearing all statistics.
 // Purpose: Manually clears any failure conditions.
@@ -373,6 +395,9 @@ func to(s State) State { return s }
 // Internal Logic Deep-Dive: Explicitly resetting counters under the mutex ensures that edge-case concurrent requests passing through during a manual reset do not read partial state anomalies.
 func (b *Breaker) Reset() {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.transitionTo(StateClosed)
+	notify := b.transitionTo(StateClosed)
+	b.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 }
