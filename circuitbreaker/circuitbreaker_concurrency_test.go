@@ -118,3 +118,23 @@ func TestInFlightFailureInOpenDoesNotExtendTimeout(t *testing.T) {
 		t.Fatalf("late in-flight failure extended lastFailureTime from %v to %v", trippedAt, afterLateFailure)
 	}
 }
+
+func TestTransitionToSameStateReturnsNilCallback(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	cb := New(Config{
+		FailureThreshold:    1,
+		SuccessThreshold:    1,
+		Timeout:             50 * time.Millisecond,
+		MaxHalfOpenRequests: 1,
+		OnStateChange: func(_, _ State) {
+			t.Fatal("OnStateChange should not be invoked for same-state transition")
+		},
+	})
+
+	cb.mu.Lock()
+	notify := cb.transitionTo(StateClosed)
+	cb.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+}

@@ -223,13 +223,9 @@ func (b *Breaker) ExecuteContext(ctx context.Context, fn func() error) error {
 	state, notify := b.currentState()
 
 	var isHalfOpenProbe bool
-	var probeGen uint64
 	switch state {
 	case StateOpen:
 		b.mu.Unlock()
-		if notify != nil {
-			notify()
-		}
 		// Circuit is open, immediately fast-fail the request to prevent
 		// further strain on the failing underlying service.
 		return ErrCircuitOpen
@@ -238,56 +234,67 @@ func (b *Breaker) ExecuteContext(ctx context.Context, fn func() error) error {
 		// to test recovery without overwhelming the service.
 		if b.halfOpenRequests >= b.config.MaxHalfOpenRequests {
 			b.mu.Unlock()
-			if notify != nil {
-				notify()
-			}
 			return ErrTooManyRequests
 		}
 		b.halfOpenRequests++
 		isHalfOpenProbe = true
-		probeGen = b.generation
 	}
+	startGen := b.generation
 
 	// Deliberately drop the mutex before calling the external system. Holding it here
 	// would serialize all execution throughput, turning the breaker into an extreme bottleneck.
 	// Internal Logic Deep-Dive: We drop the `b.mu.Unlock()` lock here explicitly before executing `fn()`. If we held the lock while waiting for the downstream network call to finish, every single parallel HTTP request passing through this circuit breaker would execute sequentially, catastrophically destroying system concurrency and throughput.
 	b.mu.Unlock()
-	if notify != nil {
-		notify()
-	}
 
 	var err error
+	fnStarted := false
 	panicked := true
 
 	defer func() {
-		b.mu.Lock()
+		canceled := fnStarted && !panicked && err != nil &&
+			(errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled))
 
-		if isHalfOpenProbe && b.generation == probeGen && b.halfOpenRequests > 0 {
-			b.halfOpenRequests--
-		}
+		onTransition := func() func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
 
-		var onTransition func()
-		if panicked {
-			// A panic is considered a catastrophic failure,
-			// so we record it before the panic continues bubbling up.
-			onTransition = b.recordFailure()
-		} else if err != nil {
-			// Client cancellation (context.Canceled) is an intentional client-side abort
-			// and does not indicate remote service degradation. Therefore, we do not
-			// count context.Canceled as a circuit breaker failure.
-			if !errors.Is(err, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
-				onTransition = b.recordFailure()
+			if b.generation != startGen {
+				return nil
 			}
-		} else {
-			onTransition = b.recordSuccess()
-		}
-		b.mu.Unlock()
+			if isHalfOpenProbe && b.halfOpenRequests > 0 {
+				b.halfOpenRequests--
+			}
+			if !fnStarted {
+				return nil
+			}
+
+			if panicked {
+				// A panic is considered a catastrophic failure,
+				// so we record it before the panic continues bubbling up.
+				return b.recordFailure()
+			}
+			if err != nil {
+				// Client cancellation (context.Canceled) is an intentional client-side abort
+				// and does not indicate remote service degradation. Therefore, we do not
+				// count context.Canceled as a circuit breaker failure.
+				if !canceled {
+					return b.recordFailure()
+				}
+				return nil
+			}
+			return b.recordSuccess()
+		}()
 
 		if onTransition != nil {
 			onTransition()
 		}
 	}()
 
+	if notify != nil {
+		notify()
+	}
+
+	fnStarted = true
 	err = fn()
 	panicked = false
 
