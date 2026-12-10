@@ -71,11 +71,6 @@ jobs:
           VERSION=$(./scripts/next-version.sh "$REF_TYPE" "$REF_NAME")
           echo "Computed version: $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          IS_PRERELEASE=false
-          if [ "$REF_TYPE" != "tag" ]; then
-            IS_PRERELEASE=true
-          fi
-          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Generate SBOM
         uses: anchore/sbom-action@v0
@@ -105,7 +100,6 @@ jobs:
           name: GopherCore ${{ steps.versioning.outputs.version }}
           generate_release_notes: true
           draft: false
-          prerelease: ${{ steps.versioning.outputs.prerelease == 'true' }}
           files: |
             gophercore-${{ steps.versioning.outputs.version }}.tar.gz
             gophercore-sbom.spdx.json
