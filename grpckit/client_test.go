@@ -5,10 +5,12 @@ import (
 	"crypto/tls"
 	"go.uber.org/goleak"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/interop/grpc_testing"
 )
 
 func TestClientOptions(t *testing.T) {
@@ -195,5 +197,84 @@ func TestNewClient_ErrorPath(t *testing.T) {
 				_ = conn.Close()
 			}
 		})
+	}
+}
+
+func TestParseDialAddr(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		wantNetwork string
+		wantAddr    string
+	}{
+		{
+			name:        "unix scheme with double slash",
+			input:       "unix:///tmp/grpc.sock",
+			wantNetwork: "unix",
+			wantAddr:    "/tmp/grpc.sock",
+		},
+		{
+			name:        "unix scheme with single colon",
+			input:       "unix:/tmp/grpc.sock",
+			wantNetwork: "unix",
+			wantAddr:    "/tmp/grpc.sock",
+		},
+		{
+			name:        "unix abstract socket",
+			input:       "unix-abstract:grpckit-test",
+			wantNetwork: "unix",
+			wantAddr:    "\x00grpckit-test",
+		},
+		{
+			name:        "absolute filesystem path",
+			input:       "/var/run/grpc.sock",
+			wantNetwork: "unix",
+			wantAddr:    "/var/run/grpc.sock",
+		},
+		{
+			name:        "tcp host and port",
+			input:       "127.0.0.1:50051",
+			wantNetwork: "tcp",
+			wantAddr:    "127.0.0.1:50051",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotNet, gotAddr := parseDialAddr(tt.input)
+			if gotNet != tt.wantNetwork || gotAddr != tt.wantAddr {
+				t.Fatalf("parseDialAddr(%q) = (%q, %q), want (%q, %q)", tt.input, gotNet, gotAddr, tt.wantNetwork, tt.wantAddr)
+			}
+		})
+	}
+}
+
+func TestNewClient_UnixSocket(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"), goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"))
+
+	sockPath := filepath.Join(t.TempDir(), "grpckit.sock")
+	lis, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("net.Listen unix: %v", err)
+	}
+
+	srv := NewServer(WithServerLogger(silentLogger()))
+	grpc_testing.RegisterTestServiceServer(srv, okService{})
+	go func() {
+		_ = srv.Serve(lis)
+	}()
+	t.Cleanup(srv.Stop)
+
+	conn, err := NewClient("unix://"+sockPath, WithDialTimeout(2*time.Second), WithInsecure())
+	if err != nil {
+		t.Fatalf("NewClient unix: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	if _, err := grpc_testing.NewTestServiceClient(conn).EmptyCall(ctx, &grpc_testing.Empty{}); err != nil {
+		t.Fatalf("EmptyCall over unix socket failed: %v", err)
 	}
 }

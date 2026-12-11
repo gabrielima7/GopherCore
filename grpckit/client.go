@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -175,7 +176,24 @@ func parseClientOptions(opts ...ClientOption) clientConfig {
 	return cfg
 }
 
-// NewClient establishes a tightly monitored, timeout-bounded TCP connection to the target gRPC registry, yielding a ready-to-use *grpc.ClientConn.
+// parseDialAddr splits a dialer target address into a network ("unix" or "tcp")
+// and normalized address suitable for net.Dialer.DialContext.
+func parseDialAddr(addr string) (network, address string) {
+	switch {
+	case strings.HasPrefix(addr, "unix://"):
+		return "unix", strings.TrimPrefix(addr, "unix://")
+	case strings.HasPrefix(addr, "unix:"):
+		return "unix", strings.TrimPrefix(addr, "unix:")
+	case strings.HasPrefix(addr, "unix-abstract:"):
+		return "unix", "\x00" + strings.TrimPrefix(addr, "unix-abstract:")
+	case strings.HasPrefix(addr, "/"):
+		return "unix", addr
+	default:
+		return "tcp", addr
+	}
+}
+
+// NewClient establishes a tightly monitored, timeout-bounded connection to the target gRPC registry, yielding a ready-to-use *grpc.ClientConn.
 // The connection attempt is bounded by a configurable timeout (default 10 s)
 // and the caller-supplied context, whichever deadline expires first.
 //
@@ -191,8 +209,8 @@ func parseClientOptions(opts ...ClientOption) clientConfig {
 //
 // Purpose: Bootstraps a production-ready, timeout-bounded gRPC client connection.
 // Constraints: target must be a non-empty, valid gRPC name-resolver URI
-// (e.g. "host:port", "dns:///host:port"). Returns an error if the dial times
-// out or if the transport credentials cannot be applied.
+// (e.g. "host:port", "dns:///host:port", "unix:///path/to/socket"). Returns an
+// error if the dial times out or if the transport credentials cannot be applied.
 // Thread-safety: Construction is synchronous. The returned *grpc.ClientConn is
 // safe for concurrent use across goroutines.
 // Internal Logic Deep-Dive: We construct the client without dialing blocking by default, enabling async startup. TLS parameters are rigorously verified to prevent insecure downstream connections.
@@ -224,7 +242,8 @@ func NewClient(target string, opts ...ClientOption) (*grpc.ClientConn, error) {
 		if cfg.dialTimeout > 0 {
 			d.Timeout = cfg.dialTimeout
 		}
-		return d.DialContext(ctx, "tcp", addr)
+		network, dialAddr := parseDialAddr(addr)
+		return d.DialContext(ctx, network, dialAddr)
 	}))
 
 	// Append any raw dial options last so they can override derived options.
