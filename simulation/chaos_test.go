@@ -5,6 +5,7 @@ import (
 
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -19,7 +20,6 @@ import (
 	"github.com/gabrielima7/GopherCore/circuitbreaker"
 	"github.com/gabrielima7/GopherCore/dbkit"
 	"github.com/gabrielima7/GopherCore/httpkit"
-	"github.com/gabrielima7/GopherCore/jsonutil"
 	"github.com/gabrielima7/GopherCore/result"
 	"github.com/gabrielima7/GopherCore/retry"
 	_ "github.com/mattn/go-sqlite3"
@@ -67,7 +67,7 @@ func TestChaosMicroserviceSimulation(t *testing.T) {
 		}
 
 		var p Payload
-		if err := jsonutil.Unmarshal(body, &p); err != nil {
+		if err := json.Unmarshal(body, &p); err != nil {
 			httpkit.Error(w, http.StatusBadRequest, "invalid payload")
 			return
 		}

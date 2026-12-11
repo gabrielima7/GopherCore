@@ -98,6 +98,11 @@ type RouterConfig struct {
 	// Thread-safety: Read-only string.
 	// Internal Logic Deep-Dive: Mounts the telemetry export endpoint.
 	MetricsPath string
+	// TrustProxy determines if reverse-proxy headers should be trusted for client IP resolution.
+	// Purpose: Opt-in toggle for middleware.RealIP.
+	// Constraints: Enable only behind trusted reverse proxies.
+	// Thread-safety: Read-only boolean.
+	TrustProxy bool
 }
 
 // DefaultRouterConfig allocates a predefined, highly opinionated configuration structure optimized to aggressively clamp down on network abuse without requiring manual developer tuning.
@@ -120,7 +125,8 @@ func DefaultRouterConfig() RouterConfig {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		EnableLogger:      true,
-		MetricsPath:       "/metrics",
+		MetricsPath:       "",
+		TrustProxy:        false,
 	}
 }
 
@@ -232,6 +238,16 @@ func WithMetricsPath(path string) RouterOption {
 	}
 }
 
+// WithTrustProxy configures whether the router mounts middleware.RealIP to extract client IPs from proxy headers.
+// Purpose: Enables client IP resolution behind trusted reverse proxies.
+// Constraints: Disabled by default to avoid trusting spoofed forwarding headers.
+// Thread-safety: Mutates configuration struct safely during synchronous initialization.
+func WithTrustProxy(enabled bool) RouterOption {
+	return func(c *RouterConfig) {
+		c.TrustProxy = enabled
+	}
+}
+
 // parseOptions is an internal helper that initializes the DefaultRouterConfig
 // and then safely applies all provided functional options.
 // Purpose: Aggregates modular setup logic.
@@ -249,9 +265,9 @@ func parseOptions(opts ...RouterOption) RouterConfig {
 
 // NewRouter constructs the core application multiplexer, injecting a hardened stack of panic recovery, strict rate limiting, and open telemetry middlewares into the absolute root of the request chain.
 //
-// The default stack enforces request tracing (RequestID), client IP extraction (RealIP),
+// The default stack enforces request tracing (RequestID),
 // panic safety (Recoverer), and strict security headers. Optional middlewares
-// (Logger, RateLimit, CORS) are injected based on the provided options.
+// (RealIP, Logger, RateLimit, CORS) are injected based on the provided options.
 // Purpose: Quickly bootstraps a production-ready HTTP router.
 // Constraints: Expects valid setup parameters.
 // Thread-safety: Safely initializes global middlewares for concurrent request processing.
@@ -273,8 +289,10 @@ func NewRouter(opts ...RouterOption) *chi.Mux {
 		r.Use(otelchi.Middleware("httpkit", otelchi.WithChiRoutes(r)))
 	}
 	r.Use(middleware.RequestID)
-	//nolint:staticcheck // SA1019: middleware.RealIP is deprecated in chi v5.3.0 but retained for backward compatibility
-	r.Use(middleware.RealIP)
+	if cfg.TrustProxy {
+		//nolint:staticcheck // SA1019: middleware.RealIP is deprecated in chi v5.3.0 but retained for backward compatibility
+		r.Use(middleware.RealIP)
+	}
 	// Gracefully handles panics inside route handlers, converting them to 500 Internal Server Errors
 	// to prevent the entire node process from crashing.
 	// Internal Logic Deep-Dive: We unconditionally load `middleware.Recoverer` *before* injecting any user-defined middlewares like `middleware.Logger`. This exact ordering ensures that if the logging system itself experiences a panic (e.g. nil pointer during attribute generation), the recoverer still catches it, saving the process.

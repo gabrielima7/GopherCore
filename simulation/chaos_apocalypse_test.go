@@ -2,7 +2,10 @@ package simulation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,8 +22,6 @@ import (
 	"github.com/gabrielima7/GopherCore/dbkit"
 	"github.com/gabrielima7/GopherCore/guard"
 	"github.com/gabrielima7/GopherCore/httpkit"
-	"github.com/gabrielima7/GopherCore/jsonutil"
-	"github.com/gabrielima7/GopherCore/logkit"
 	"github.com/gabrielima7/GopherCore/retry"
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -33,8 +34,8 @@ type ApocalypsePayload struct {
 func TestApocalypseChaosSimulation(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("database/sql.(*DB).connectionOpener"), goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"), goleak.IgnoreTopFunction("net/http.(*persistConn).writeLoop"), goleak.IgnoreTopFunction("net/http.(*persistConn).readLoop"))
 
-	// Initialize logkit explicitly to discard/buffer or configure it
-	logkit.Initialize()
+	// Initialize structured logger discarding output during chaos simulation
+	slog.SetDefault(slog.New(slog.NewJSONHandler(io.Discard, nil)))
 
 	// 1. Setup SQLite Database for extreme read/write contention
 	dbPath := filepath.Join(t.TempDir(), "apocalypse_chaos.db")
@@ -70,7 +71,7 @@ func TestApocalypseChaosSimulation(t *testing.T) {
 		}
 
 		var payload ApocalypsePayload
-		if err := jsonutil.NewDecoder(r.Body).Decode(&payload); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			httpkit.Error(w, http.StatusBadRequest, "invalid json")
 			return
 		}
@@ -161,7 +162,7 @@ func TestApocalypseChaosSimulation(t *testing.T) {
 					} else if idx%70 == 0 {
 						payloadData = `{invalid json`
 					} else if idx%90 == 0 {
-						// Malicious deeply-nested JSON payload to test jsonutil bounds
+						// Malicious deeply-nested JSON payload to test JSON decoder bounds
 						payloadData = `{"Data": "deep", "Key": "val", "Nested": {"a": {"b": {"c": {"d": "e"}}}}}`
 					}
 

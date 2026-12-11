@@ -3,6 +3,8 @@ package simulation
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +15,6 @@ import (
 	"github.com/gabrielima7/GopherCore/async"
 	"github.com/gabrielima7/GopherCore/circuitbreaker"
 	"github.com/gabrielima7/GopherCore/httpkit"
-	"github.com/gabrielima7/GopherCore/logkit"
 	"github.com/gabrielima7/GopherCore/result"
 	"github.com/gabrielima7/GopherCore/retry"
 	"go.uber.org/goleak"
@@ -22,8 +23,8 @@ import (
 func TestErgonomicsAndChaosIntegration(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("database/sql.(*DB).connectionOpener"), goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"), goleak.IgnoreTopFunction("net/http.(*persistConn).writeLoop"), goleak.IgnoreTopFunction("net/http.(*persistConn).readLoop"))
 
-	// 1. Evaluate logkit configuration (Ergonomics)
-	logkit.Initialize()
+	// 1. Configure structured logging with stdlib log/slog
+	slog.SetDefault(slog.New(slog.NewJSONHandler(io.Discard, nil)))
 
 	// 2. Evaluate HTTP router with middleware (httpkit)
 	router := httpkit.NewRouter(

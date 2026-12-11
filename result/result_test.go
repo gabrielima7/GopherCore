@@ -190,7 +190,7 @@ func TestUnwrapOrElse(t *testing.T) {
 			name: "failure with nil error explicitly handled",
 			res:  Err[int](nil),
 			fn: func(err error) int {
-				if err == nil {
+				if errors.Is(err, ErrEmptyResult) {
 					return 99
 				}
 				return 0
@@ -229,7 +229,7 @@ func TestError(t *testing.T) {
 		{
 			name: "failure with nil error",
 			res:  Err[int](nil),
-			err:  nil,
+			err:  ErrEmptyResult,
 		},
 	}
 
@@ -566,6 +566,38 @@ func TestResultConcurrency(t *testing.T) {
 				if err := <-errCh; err != nil {
 					t.Errorf("unexpected error: %v", err)
 				}
+			}
+		})
+	}
+}
+
+func TestEmptyAndNilErrResult(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	tests := []struct {
+		name string
+		res  Result[int]
+	}{
+		{
+			name: "Err with nil error",
+			res:  Err[int](nil),
+		},
+		{
+			name: "zero-value Result",
+			res:  Result[int]{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			val, err := tt.res.Unwrap()
+			if val != 0 {
+				t.Errorf("expected zero value, got %d", val)
+			}
+			if !errors.Is(err, ErrEmptyResult) {
+				t.Errorf("Unwrap() expected ErrEmptyResult, got %v", err)
+			}
+			if !errors.Is(tt.res.Error(), ErrEmptyResult) {
+				t.Errorf("Error() expected ErrEmptyResult, got %v", tt.res.Error())
 			}
 		})
 	}

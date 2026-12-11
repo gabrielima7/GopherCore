@@ -173,6 +173,15 @@ func TestRouterOptions(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "WithTrustProxy",
+			opts: []RouterOption{WithTrustProxy(true)},
+			validate: func(t *testing.T, cfg RouterConfig) {
+				if !cfg.TrustProxy {
+					t.Errorf("expected TrustProxy true, got false")
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -217,6 +226,73 @@ func TestNewRouterRateBurstZeroDefaultsToBurst(t *testing.T) {
 	if r == nil {
 		t.Fatal("expected non-nil router")
 	}
+}
+
+func TestNewRouterFractionalRateLimitAllowsRequest(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	// Fractional RateLimit < 1 with burst <= 0 clamps burst to 1 so requests are not permanently blocked.
+	r := NewRouter(
+		WithRateLimit(0.5, 0),
+		WithLogger(false),
+	)
+	r.Get("/test", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for first request with fractional rate limit, got %d", rr.Code)
+	}
+}
+
+func TestWithTrustProxy(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	t.Run("default ignores proxy headers", func(t *testing.T) {
+		r := NewRouter(WithLogger(false))
+		var gotRemoteAddr string
+		r.Get("/ip", func(w http.ResponseWriter, r *http.Request) {
+			gotRemoteAddr = r.RemoteAddr
+			w.WriteHeader(http.StatusOK)
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/ip", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", "203.0.113.5")
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rr.Code)
+		}
+		if gotRemoteAddr != "10.0.0.1:12345" {
+			t.Fatalf("expected RemoteAddr unchanged %q, got %q", "10.0.0.1:12345", gotRemoteAddr)
+		}
+	})
+
+	t.Run("enabled trusts proxy headers", func(t *testing.T) {
+		r := NewRouter(WithTrustProxy(true), WithLogger(false))
+		var gotRemoteAddr string
+		r.Get("/ip", func(w http.ResponseWriter, r *http.Request) {
+			gotRemoteAddr = r.RemoteAddr
+			w.WriteHeader(http.StatusOK)
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/ip", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", "203.0.113.5")
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", rr.Code)
+		}
+		if gotRemoteAddr != "203.0.113.5" {
+			t.Fatalf("expected RemoteAddr %q from X-Forwarded-For, got %q", "203.0.113.5", gotRemoteAddr)
+		}
+	})
 }
 
 func TestNewServer_TableDriven(t *testing.T) {
@@ -283,6 +359,12 @@ func TestDefaultRouterConfig(t *testing.T) {
 	}
 	if !cfg.EnableLogger {
 		t.Fatal("expected logger enabled by default")
+	}
+	if cfg.MetricsPath != "" {
+		t.Fatalf("expected empty MetricsPath by default, got %q", cfg.MetricsPath)
+	}
+	if cfg.TrustProxy {
+		t.Fatal("expected TrustProxy false by default")
 	}
 }
 
@@ -484,12 +566,49 @@ func TestWithCustomRateLimiter(t *testing.T) {
 		t.Fatalf("expected 429, got %d", rr.Code)
 	}
 
-	// 3. Should bypass rate limiting for metrics even when Allow() is false
+	// 3. Should NOT bypass rate limiting for /metrics when MetricsPath is empty by default
 	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	rr = httptest.NewRecorder()
 	r.ServeHTTP(rr, req)
-	if rr.Code == http.StatusTooManyRequests {
-		t.Fatalf("expected metrics request to bypass rate limiter, but got 429")
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 for /metrics when MetricsPath is disabled, got %d", rr.Code)
+	}
+}
+
+func TestWithMetricsPath_BypassesRateLimit(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	mockLimiter := &mockRateLimiter{allowVal: false}
+	r := NewRouter(
+		WithCustomRateLimiter(mockLimiter),
+		WithMetricsPath("/internal/metrics"),
+		WithLogger(false),
+	)
+	r.Get("/test", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Custom metrics path bypasses rate limit even when Allow() is false.
+	req := httptest.NewRequest(http.MethodGet, "/internal/metrics", nil)
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for custom metrics path, got %d", rr.Code)
+	}
+
+	// Hardcoded /metrics is NOT bypassed.
+	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rr = httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 for /metrics when custom metrics path is set, got %d", rr.Code)
+	}
+
+	// Regular routes remain rate-limited.
+	req = httptest.NewRequest(http.MethodGet, "/test", nil)
+	rr = httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 for /test, got %d", rr.Code)
 	}
 }
 

@@ -5,10 +5,9 @@
 package httpkit
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
-
-	"github.com/gabrielima7/GopherCore/jsonutil"
 )
 
 // ErrorResponse forces a hard termination boundary on the current HTTP stream, rendering out an immutable, universally standard JSON fault structure.
@@ -43,7 +42,7 @@ type ErrorResponse struct {
 // Thread-safety: Safe for concurrent use across multiple HTTP request handlers.
 // Internal Logic Deep-Dive: Explicitly forces the `Content-Type: application/json` header to prevent MIME-sniffing vulnerabilities in browsers.
 func JSON(w http.ResponseWriter, status int, data any) {
-	body, err := jsonutil.Marshal(data)
+	body, err := json.Marshal(data)
 	if err != nil {
 		// Internal Logic Deep-Dive: If serialization completely fails (e.g. passing an unsupported type like a channel into the payload), we fallback to a hardcoded standard 500 JSON string response. We explicitly DO NOT call `Error()` here to construct the response because if the root cause was a fundamental marshalling failure, trying to recursively marshal a generic `ErrorResponse` could trigger an infinite loop or a secondary panic.
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")

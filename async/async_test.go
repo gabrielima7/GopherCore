@@ -805,3 +805,42 @@ func TestGroup_TableDriven_EdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestGo_MultipleOnPanicCallbacks(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	var count atomic.Int32
+	ch := make(chan error, 2)
+
+	cb1 := func(err error) {
+		count.Add(1)
+		ch <- err
+	}
+	cb2 := func(err error) {
+		count.Add(1)
+		ch <- err
+	}
+
+	Go(func() {
+		panic("multi callback panic")
+	}, cb1, nil, cb2)
+
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-ch:
+			var pe *PanicError
+			if !errors.As(err, &pe) {
+				t.Fatalf("expected PanicError, got %T", err)
+			}
+			if pe.Value != "multi callback panic" {
+				t.Fatalf("unexpected panic value: %v", pe.Value)
+			}
+		case <-timer.C:
+			t.Fatalf("timeout waiting for callback %d", i+1)
+		}
+	}
+	if count.Load() != 2 {
+		t.Fatalf("expected 2 callbacks to run, got %d", count.Load())
+	}
+}

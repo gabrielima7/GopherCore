@@ -734,3 +734,27 @@ func TestExecuteContext_OpenCircuitFastFail(t *testing.T) {
 		t.Fatalf("expected ErrCircuitOpen, got %v", err)
 	}
 }
+
+func TestResetClearsClosedFailures(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	cb := New(Config{
+		FailureThreshold:    5,
+		SuccessThreshold:    2,
+		Timeout:             50 * time.Millisecond,
+		MaxHalfOpenRequests: 1,
+	})
+
+	for i := 0; i < 4; i++ {
+		_ = cb.Execute(func() error { return errTest })
+	}
+	if cb.State() != StateClosed {
+		t.Fatalf("expected Closed after 4/5 failures, got %s", cb.State())
+	}
+
+	cb.Reset()
+
+	_ = cb.Execute(func() error { return errTest })
+	if cb.State() != StateClosed {
+		t.Fatalf("expected Closed after Reset and 1 failure, got %s", cb.State())
+	}
+}

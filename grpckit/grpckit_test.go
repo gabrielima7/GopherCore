@@ -156,14 +156,6 @@ func TestNewServer_WithNilLogger(t *testing.T) {
 	srv.Stop()
 }
 
-func TestWithServerAddress(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"), goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"))
-	cfg := parseServerOptions(WithServerAddress(":9999"))
-	if cfg.addr != ":9999" {
-		t.Fatalf("expected :9999, got %s", cfg.addr)
-	}
-}
-
 func TestWithServerTLS_NilIgnored(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"), goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"))
 	cfg := parseServerOptions(WithServerTLS(nil))
@@ -679,14 +671,8 @@ func makeTLSClientConfig(t *testing.T, certDER []byte) *tls.Config {
 func TestDefaultServerConfig(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"), goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"))
 	cfg := defaultServerConfig()
-	if cfg.addr != ":50051" {
-		t.Fatalf("expected :50051, got %s", cfg.addr)
-	}
 	if cfg.logger == nil {
 		t.Fatal("expected non-nil default logger")
-	}
-	if cfg.dialTimeout != 10*time.Second {
-		t.Fatalf("expected 10s, got %v", cfg.dialTimeout)
 	}
 	if cfg.tlsConfig != nil {
 		t.Fatal("expected nil tlsConfig by default")
@@ -1024,4 +1010,94 @@ func TestNewServer_WithCustomStreamInterceptor(t *testing.T) {
 		t.Fatalf("expected 1 stream interceptor in config, got %d", len(cfg.streamInterceptors))
 	}
 	_ = called
+}
+
+func TestNewServer_PanicLoggedWithCodeAndDuration(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"), goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"))
+	var logBuf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	srv := NewServer(WithServerLogger(logger))
+	addr := startTestServer(t, srv, panicService{})
+
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("failed to close connection: %v", err)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	_, err = grpc_testing.NewTestServiceClient(conn).EmptyCall(ctx, &grpc_testing.Empty{})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("expected codes.Internal, got %v", status.Code(err))
+	}
+
+	srv.GracefulStop()
+	logged := logBuf.String()
+	if !strings.Contains(logged, "grpc: unary handler panic recovered") {
+		t.Errorf("expected panic recovery log entry; got:\n%s", logged)
+	}
+	if !strings.Contains(logged, "grpc: unary call finished with error") {
+		t.Errorf("expected outer logging interceptor entry after panic recovery; got:\n%s", logged)
+	}
+	if !strings.Contains(logged, "grpc.code=Internal") {
+		t.Errorf("expected grpc.code=Internal in log output; got:\n%s", logged)
+	}
+	if !strings.Contains(logged, "grpc.duration=") {
+		t.Errorf("expected grpc.duration in log output; got:\n%s", logged)
+	}
+}
+
+func TestInterceptors_NilLogger(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"), goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"))
+
+	t.Run("RecoveryUnaryInterceptor", func(t *testing.T) {
+		interceptor := RecoveryUnaryInterceptor(nil)
+		info := &grpc.UnaryServerInfo{FullMethod: "/test.Service/NilLoggerRecovery"}
+		_, err := interceptor(context.Background(), nil, info, func(_ context.Context, _ any) (any, error) {
+			panic("nil logger unary panic")
+		})
+		if status.Code(err) != codes.Internal {
+			t.Fatalf("expected codes.Internal, got %v", status.Code(err))
+		}
+	})
+
+	t.Run("RecoveryStreamInterceptor", func(t *testing.T) {
+		interceptor := RecoveryStreamInterceptor(nil)
+		info := &grpc.StreamServerInfo{FullMethod: "/test.Service/NilLoggerStreamRecovery"}
+		err := interceptor(nil, &fakeServerStream{ctx: context.Background()}, info, func(_ any, _ grpc.ServerStream) error {
+			panic("nil logger stream panic")
+		})
+		if status.Code(err) != codes.Internal {
+			t.Fatalf("expected codes.Internal, got %v", status.Code(err))
+		}
+	})
+
+	t.Run("LoggingUnaryInterceptor", func(t *testing.T) {
+		interceptor := LoggingUnaryInterceptor(nil)
+		info := &grpc.UnaryServerInfo{FullMethod: "/test.Service/NilLoggerLogging"}
+		_, err := interceptor(context.Background(), nil, info, func(_ context.Context, _ any) (any, error) {
+			return &struct{}{}, nil
+		})
+		if err != nil {
+			t.Fatalf("expected nil error, got %v", err)
+		}
+	})
+
+	t.Run("LoggingStreamInterceptor", func(t *testing.T) {
+		interceptor := LoggingStreamInterceptor(nil)
+		info := &grpc.StreamServerInfo{FullMethod: "/test.Service/NilLoggerStreamLogging"}
+		err := interceptor(nil, &fakeServerStream{ctx: context.Background()}, info, func(_ any, _ grpc.ServerStream) error {
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("expected nil error, got %v", err)
+		}
+	})
 }

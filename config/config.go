@@ -57,6 +57,46 @@ func Load(cfg any) error {
 	return validate.Struct(cfg)
 }
 
+// hasEnvOrDefault reports whether any exported field in struct type t (recursing
+// into nested structs and pointers to structs) has an environment variable set or
+// a non-empty envDefault tag.
+func hasEnvOrDefault(t reflect.Type) bool {
+	return hasEnvOrDefaultVisited(t, make(map[reflect.Type]bool))
+}
+
+func hasEnvOrDefaultVisited(t reflect.Type, visited map[reflect.Type]bool) bool {
+	if visited[t] {
+		return false
+	}
+	visited[t] = true
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		if envKey := field.Tag.Get("env"); envKey != "" {
+			if _, exists := os.LookupEnv(envKey); exists {
+				return true
+			}
+			if field.Tag.Get("envDefault") != "" {
+				return true
+			}
+			continue
+		}
+		ft := field.Type
+		if ft.Kind() == reflect.Struct {
+			if hasEnvOrDefaultVisited(ft, visited) {
+				return true
+			}
+		} else if ft.Kind() == reflect.Pointer && ft.Elem().Kind() == reflect.Struct {
+			if hasEnvOrDefaultVisited(ft.Elem(), visited) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // populate iterates over the fields of the reflected struct, recursively
 // diving into nested structs and pointers to structs. It extracts values
 // from the environment and attempts to parse and set them dynamically.
@@ -65,7 +105,17 @@ func Load(cfg any) error {
 // Constraints: Value v must be a settable reflect.Value representing a struct.
 // Thread-safety: Safe for concurrent use so long as the target struct is not accessed.
 func populate(v reflect.Value) error {
+	return populateVisited(v, make(map[reflect.Type]bool))
+}
+
+func populateVisited(v reflect.Value, active map[reflect.Type]bool) error {
 	t := v.Type()
+	if active[t] {
+		return nil
+	}
+	active[t] = true
+	defer delete(active, t)
+
 	for i := 0; i < t.NumField(); i++ {
 		field := t.Field(i)
 		fieldValue := v.Field(i)
@@ -75,27 +125,35 @@ func populate(v reflect.Value) error {
 			continue
 		}
 
-		// Handle nested struct values recursively.
-		if fieldValue.Kind() == reflect.Struct {
-			if err := populate(fieldValue); err != nil {
+		envKey := field.Tag.Get("env")
+
+		// Handle nested struct values recursively when the field itself has no `env` tag.
+		if fieldValue.Kind() == reflect.Struct && envKey == "" {
+			if err := populateVisited(fieldValue, active); err != nil {
 				return err
 			}
 			continue
 		}
 
-		// Handle nested pointers to structs recursively, allocating if nil.
-		if fieldValue.Kind() == reflect.Pointer && fieldValue.Type().Elem().Kind() == reflect.Struct {
-			if fieldValue.IsNil() {
-				fieldValue.Set(reflect.New(fieldValue.Type().Elem()))
+		// Handle nested pointers to structs recursively when the field itself has no `env` tag.
+		if fieldValue.Kind() == reflect.Pointer && fieldValue.Type().Elem().Kind() == reflect.Struct && envKey == "" {
+			elemType := fieldValue.Type().Elem()
+			if active[elemType] {
+				continue
 			}
-			if err := populate(fieldValue.Elem()); err != nil {
+			if fieldValue.IsNil() {
+				if !hasEnvOrDefault(elemType) {
+					continue
+				}
+				fieldValue.Set(reflect.New(elemType))
+			}
+			if err := populateVisited(fieldValue.Elem(), active); err != nil {
 				return err
 			}
 			continue
 		}
 
 		// Skip fields that do not have an explicit `env` tag mapping.
-		envKey := field.Tag.Get("env")
 		if envKey == "" {
 			continue
 		}
@@ -189,6 +247,26 @@ func setField(v reflect.Value, value string) error {
 			slice = reflect.Append(slice, elem)
 		}
 		v.Set(slice)
+	case reflect.Pointer:
+		if v.Type().Elem() == reflect.TypeOf(time.Time{}) {
+			tm, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				return err
+			}
+			v.Set(reflect.ValueOf(&tm))
+			return nil
+		}
+		return fmt.Errorf("unsupported type %s", v.Type())
+	case reflect.Struct:
+		if v.Type() == reflect.TypeOf(time.Time{}) {
+			tm, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				return err
+			}
+			v.Set(reflect.ValueOf(tm))
+			return nil
+		}
+		return fmt.Errorf("unsupported type %s", v.Type())
 	default:
 		return fmt.Errorf("unsupported type %s", v.Kind())
 	}

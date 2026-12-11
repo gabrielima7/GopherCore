@@ -4,7 +4,13 @@
 // Thread-safety: Varies by component.
 package result
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// ErrEmptyResult is returned when unwrapping or inspecting a failed Result with a nil error.
+var ErrEmptyResult = errors.New("result: empty or nil error")
 
 // Result represents either a successful value or an error in an immutable container.
 // Purpose: It encourages explicit error handling and functional transformations.
@@ -83,6 +89,9 @@ func (r Result[T]) IsErr() bool {
 // Thread-safety: Read-only mapping.
 // Internal Logic Deep-Dive: Designed intentionally to crash if assumptions are violated, heavily mirroring Rust semantics.
 func (r Result[T]) Unwrap() (T, error) {
+	if !r.ok && r.err == nil {
+		return r.value, ErrEmptyResult
+	}
 	return r.value, r.err
 }
 
@@ -108,7 +117,7 @@ func (r Result[T]) UnwrapOrElse(fn func(error) T) T {
 	if r.ok {
 		return r.value
 	}
-	return fn(r.err)
+	return fn(r.Error())
 }
 
 // Error extracts the encapsulated error, safely isolating and projecting solely the failure message while totally ignoring any potential successful payload.
@@ -117,6 +126,9 @@ func (r Result[T]) UnwrapOrElse(fn func(error) T) T {
 // Thread-safety: Read-only getter.
 // Internal Logic Deep-Dive: Simply exposes the wrapped error interface.
 func (r Result[T]) Error() error {
+	if !r.ok && r.err == nil {
+		return ErrEmptyResult
+	}
 	return r.err
 }
 

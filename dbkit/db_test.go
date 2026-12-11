@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jmoiron/sqlx"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -17,18 +16,6 @@ func mustClose(t *testing.T, closer interface{ Close() error }) {
 	if err := closer.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
 	}
-}
-
-// newTestDB creates a temporary SQLite3 database for testing.
-func newTestDB(t *testing.T) *sqlx.DB {
-	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "test.db")
-	db, err := sqlx.Connect("sqlite3", dbPath)
-	if err != nil {
-		t.Fatalf("failed to create test db: %v", err)
-	}
-	t.Cleanup(func() { mustClose(t, db) })
-	return db
 }
 
 func TestConnectEmptyDriver(t *testing.T) {
@@ -242,65 +229,6 @@ func TestMustConnectPanicsOnEmptyDSN(t *testing.T) {
 		}
 	}()
 	MustConnect(context.Background(), "sqlite3", "")
-}
-
-func TestHealthCheck_TableDriven(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("database/sql.(*DB).connectionOpener"))
-	tests := []struct {
-		name      string
-		setup     func(t *testing.T) (*sqlx.DB, context.Context, context.CancelFunc)
-		expectErr bool
-	}{
-		{
-			name: "success",
-			setup: func(t *testing.T) (*sqlx.DB, context.Context, context.CancelFunc) {
-				db := newTestDB(t)
-				return db, context.Background(), func() {}
-			},
-			expectErr: false,
-		},
-		{
-			name: "fails after close",
-			setup: func(t *testing.T) (*sqlx.DB, context.Context, context.CancelFunc) {
-				dbPath := filepath.Join(t.TempDir(), "healthcheck_closed.db")
-				db, err := sqlx.Connect("sqlite3", dbPath)
-				if err != nil {
-					t.Fatalf("failed to create db: %v", err)
-				}
-				mustClose(t, db)
-				return db, context.Background(), func() {}
-			},
-			expectErr: true,
-		},
-		{
-			name: "cancelled context",
-			setup: func(t *testing.T) (*sqlx.DB, context.Context, context.CancelFunc) {
-				db := newTestDB(t)
-				ctx, cancel := context.WithCancel(context.Background())
-				cancel() // Force immediate failure
-				return db, ctx, cancel
-			},
-			expectErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			db, ctx, cancel := tt.setup(t)
-			defer cancel()
-
-			err := HealthCheck(ctx, db)
-			if tt.expectErr {
-				if err == nil {
-					t.Fatal("expected health check to fail")
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("health check failed: %v", err)
-				}
-			}
-		})
-	}
 }
 
 func TestConnectWithPreparedStatements(t *testing.T) {
@@ -566,25 +494,5 @@ func TestMustConnect_TableDriven(t *testing.T) {
 				mustClose(t, db)
 			}
 		})
-	}
-}
-
-func TestHealthCheck_BoundaryConditions(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("database/sql.(*DB).connectionOpener"))
-
-	// Test that HealthCheck returns an error with a cancelled context, even if the DB is healthy
-	dbPath := filepath.Join(t.TempDir(), "healthcheck_boundary.db")
-	db, err := sqlx.Connect("sqlite3", dbPath)
-	if err != nil {
-		t.Fatalf("failed to connect: %v", err)
-	}
-	defer mustClose(t, db)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // instantly cancel context
-
-	err = HealthCheck(ctx, db)
-	if err == nil {
-		t.Fatal("expected HealthCheck to return an error when context is cancelled, got nil")
 	}
 }

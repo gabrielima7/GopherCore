@@ -59,8 +59,10 @@ func Go(fn func(), onPanic ...func(err error)) {
 					Value: r,
 					Stack: string(debug.Stack()),
 				}
-				if len(onPanic) > 0 && onPanic[0] != nil {
-					onPanic[0](panicErr)
+				for _, cb := range onPanic {
+					if cb != nil {
+						cb(panicErr)
+					}
 				}
 			}
 		}()

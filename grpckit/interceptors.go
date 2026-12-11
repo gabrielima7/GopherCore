@@ -20,7 +20,7 @@ import (
 // Recovery Interceptors
 // ─────────────────────────────────────────────────────────────────────────────
 
-// RecoveryUnaryInterceptor injects a critical deferred trap at the absolute outer edge of the unary execution chain, which
+// RecoveryUnaryInterceptor injects a critical deferred trap in the unary execution chain, which
 // catches any panic emitted by a downstream handler, emits a structured error
 // log entry via the provided logger, and translates the panic value into a
 // gRPC error carrying codes.Internal — guaranteeing the server process never
@@ -31,15 +31,17 @@ import (
 //   - "panic.value"  — the recovered panic value as a formatted string.
 //   - "stack"        — the goroutine stack trace captured at the panic site.
 //
-// Purpose: Acts as the outermost safety net in the interceptor chain,
+// Purpose: Acts as the safety net in the interceptor chain,
 // preventing any single handler panic from bringing down the entire server.
-// Constraints: Must be the first interceptor in the chain so that panics
-// produced by downstream interceptors are also captured.
+// Constraints: Defaults to slog.Default() when logger is nil.
 // Thread-safety: The returned interceptor is safe for concurrent invocation
 // across thousands of simultaneous RPCs. logger must be safe for concurrent
 // use (all *slog.Logger implementations satisfy this).
 // Internal Logic Deep-Dive: The interceptor leverages `recover()` to gracefully capture panics, logging the stack trace and returning a canonical gRPC `codes.Internal` to prevent the raw panic from breaking the connection or leaking server internals.
 func RecoveryUnaryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return func(
 		ctx context.Context,
 		req any,
@@ -70,7 +72,7 @@ func RecoveryUnaryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
-// RecoveryStreamInterceptor injects a critical deferred trap at the absolute outer edge of the streaming execution chain, which
+// RecoveryStreamInterceptor injects a critical deferred trap in the streaming execution chain, which
 // catches any panic emitted by a downstream stream handler, emits a structured
 // error log entry via the provided logger, and translates the panic value into a
 // gRPC error carrying codes.Internal.
@@ -80,11 +82,14 @@ func RecoveryUnaryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 //
 // Purpose: Provides the same panic-safety guarantee as RecoveryUnaryInterceptor
 // for bidirectional, server-side, and client-side streaming RPCs.
-// Constraints: Must be the first stream interceptor in the chain.
+// Constraints: Defaults to slog.Default() when logger is nil.
 // Thread-safety: The returned interceptor is safe for concurrent invocation
 // across simultaneous streaming RPCs.
 // Internal Logic Deep-Dive: Wraps the `ServerStream` interface to inject a `defer recover()` block, converting fatal errors into standard gRPC status codes.
 func RecoveryStreamInterceptor(logger *slog.Logger) grpc.StreamServerInterceptor {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return func(
 		srv any,
 		ss grpc.ServerStream,
@@ -132,13 +137,16 @@ func RecoveryStreamInterceptor(logger *slog.Logger) grpc.StreamServerInterceptor
 //
 // Purpose: Provides baseline observability for every unary RPC without
 // requiring callers to add per-handler logging boilerplate.
-// Constraints: Positioned after RecoveryUnaryInterceptor in the chain so that
-// panics are already translated into proper gRPC errors before this interceptor
-// records the final status code.
+// Constraints: Positioned before RecoveryUnaryInterceptor in the chain so that
+// panics translated into codes.Internal are logged with duration and status code.
+// Defaults to slog.Default() when logger is nil.
 // Thread-safety: The returned interceptor is safe for concurrent invocation
 // across thousands of simultaneous RPCs.
 // Internal Logic Deep-Dive: Evaluates the timing precisely around the `handler(ctx, req)` execution to measure exact server-side processing latency.
 func LoggingUnaryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return func(
 		ctx context.Context,
 		req any,
@@ -179,12 +187,16 @@ func LoggingUnaryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 //
 // Purpose: Provides baseline observability for every streaming RPC without
 // per-handler boilerplate.
-// Constraints: Positioned after RecoveryStreamInterceptor in the chain so that
-// panics are translated before the status code is recorded.
+// Constraints: Positioned before RecoveryStreamInterceptor in the chain so that
+// panics translated into codes.Internal are logged with duration and status code.
+// Defaults to slog.Default() when logger is nil.
 // Thread-safety: The returned interceptor is safe for concurrent invocation
 // across simultaneous streaming RPCs.
 // Internal Logic Deep-Dive: We intentionally only log boundary events (start/stop) to protect the logger's I/O throughput.
 func LoggingStreamInterceptor(logger *slog.Logger) grpc.StreamServerInterceptor {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return func(
 		srv any,
 		ss grpc.ServerStream,
@@ -198,7 +210,7 @@ func LoggingStreamInterceptor(logger *slog.Logger) grpc.StreamServerInterceptor 
 		// Extracting the final status code from the streaming error output.
 		// By logging this explicitly as an attribute, we maintain consistency
 		// with the unary log format for seamless observability integration.
-		// Internal Logic Deep-Dive: We use `status.Code(err)` directly on the streaming error. Even if the stream failed due to a panic caught by a preceding recovery interceptor, the error will have already been transformed into an `Internal` status, meaning this logging layer is guaranteed to see and log a standard gRPC code.
+		// Internal Logic Deep-Dive: We use `status.Code(err)` directly on the streaming error. Even if the stream failed due to a panic caught by the inner recovery interceptor, the error will have already been transformed into an `Internal` status, meaning this logging layer is guaranteed to see and log a standard gRPC code.
 		code := status.Code(err)
 		attrs := []any{
 			slog.String("grpc.method", info.FullMethod),

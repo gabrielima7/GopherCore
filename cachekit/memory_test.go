@@ -290,3 +290,91 @@ func TestInMemoryCache(t *testing.T) {
 		t.Run(tt.name, tt.run)
 	}
 }
+
+func TestInMemoryCache_WithMaxItems(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx := context.Background()
+
+	t.Run("EnforcesCapOnNewKeys", func(t *testing.T) {
+		cache := cachekit.NewInMemoryCache(0, cachekit.WithMaxItems(2))
+		defer func() { _ = cache.Close() }()
+
+		for _, k := range []string{"k1", "k2", "k3"} {
+			if err := cache.Set(ctx, k, []byte(k), 0); err != nil {
+				t.Fatalf("Set(%s) failed: %v", k, err)
+			}
+		}
+
+		present := 0
+		for _, k := range []string{"k1", "k2", "k3"} {
+			if _, err := cache.Get(ctx, k); err == nil {
+				present++
+			}
+		}
+		if present != 2 {
+			t.Fatalf("expected 2 items retained under cap, got %d", present)
+		}
+		if _, err := cache.Get(ctx, "k3"); err != nil {
+			t.Fatalf("expected newest key k3 to be present, got %v", err)
+		}
+	})
+
+	t.Run("EvictsExpiredItemFirst", func(t *testing.T) {
+		cache := cachekit.NewInMemoryCache(0, cachekit.WithMaxItems(2))
+		defer func() { _ = cache.Close() }()
+
+		if err := cache.Set(ctx, "exp", []byte("v1"), 10*time.Millisecond); err != nil {
+			t.Fatalf("Set(exp) failed: %v", err)
+		}
+		if err := cache.Set(ctx, "keep", []byte("v2"), 0); err != nil {
+			t.Fatalf("Set(keep) failed: %v", err)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+
+		if err := cache.Set(ctx, "fresh", []byte("v3"), 0); err != nil {
+			t.Fatalf("Set(fresh) failed: %v", err)
+		}
+
+		if _, err := cache.Get(ctx, "exp"); !errors.Is(err, cachekit.ErrCacheMiss) {
+			t.Fatalf("expected exp to be evicted, got %v", err)
+		}
+		if _, err := cache.Get(ctx, "keep"); err != nil {
+			t.Fatalf("expected keep to remain cached, got %v", err)
+		}
+		if _, err := cache.Get(ctx, "fresh"); err != nil {
+			t.Fatalf("expected fresh to be cached, got %v", err)
+		}
+	})
+}
+
+func TestInMemoryCache_NegativeTTL(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	ctx := context.Background()
+
+	cache := cachekit.NewInMemoryCache(0, cachekit.WithMaxItems(1))
+	defer func() { _ = cache.Close() }()
+
+	if err := cache.Set(ctx, "existing", []byte("v1"), 0); err != nil {
+		t.Fatalf("Set(existing) failed: %v", err)
+	}
+	if err := cache.Set(ctx, "existing", []byte("v2"), -time.Second); err != nil {
+		t.Fatalf("Set(existing, negative TTL) failed: %v", err)
+	}
+	if _, err := cache.Get(ctx, "existing"); !errors.Is(err, cachekit.ErrCacheMiss) {
+		t.Fatalf("expected existing key to be deleted by negative TTL, got %v", err)
+	}
+
+	if err := cache.Set(ctx, "keep", []byte("v1"), 0); err != nil {
+		t.Fatalf("Set(keep) failed: %v", err)
+	}
+	if err := cache.Set(ctx, "transient", []byte("v2"), -time.Second); err != nil {
+		t.Fatalf("Set(transient, negative TTL) failed: %v", err)
+	}
+	if _, err := cache.Get(ctx, "transient"); !errors.Is(err, cachekit.ErrCacheMiss) {
+		t.Fatalf("expected transient key not to be stored, got %v", err)
+	}
+	if _, err := cache.Get(ctx, "keep"); err != nil {
+		t.Fatalf("expected keep not to be evicted by negative TTL set, got %v", err)
+	}
+}

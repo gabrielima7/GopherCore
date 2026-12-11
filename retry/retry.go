@@ -6,19 +6,11 @@ package retry
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"io"
 	"math"
-	"math/big"
+	"math/rand/v2"
 	"time"
 )
-
-// randReader is an internal override point for tests.
-// Purpose: Allows injecting mocked random number generators during unit tests.
-// Constraints: Must implement io.Reader.
-// Thread-safety: Not thread-safe for reassignment, must be mocked before concurrent tests.
-var randReader io.Reader = rand.Reader
 
 // ErrMaxAttemptsReached signifies a terminal failure state triggered internally whenever a supervised retry execution loop completely exhausts its configured maximum iteration count without a single success.
 // Purpose: Sentinel error indicating total failure of the retry loop.
@@ -184,7 +176,9 @@ func WithJitter(enabled bool) Option {
 // Internal Logic Deep-Dive: Dynamically inspects the error tree, allowing the caller to short-circuit the loop immediately.
 func WithRetryIf(fn func(error) bool) Option {
 	return func(c *Config) {
-		c.RetryIf = fn
+		if fn != nil {
+			c.RetryIf = fn
+		}
 	}
 }
 
@@ -195,64 +189,10 @@ func WithRetryIf(fn func(error) bool) Option {
 // variables per individual invocation.
 // Internal Logic Deep-Dive: The backoff loop utilizes `time.Timer` rather than `time.Sleep` to ensure it can be safely interrupted by a context cancellation, preventing goroutine leaks during prolonged retries.
 func Do(ctx context.Context, fn func(ctx context.Context) error, opts ...Option) error {
-	if len(opts) == 0 {
-		return doWithConfig(ctx, fn, defaultConfig())
-	}
-
-	cfg := defaultConfig()
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
-	}
-	return doWithConfig(ctx, fn, cfg)
-}
-
-// doWithConfig executes the retry loop using a pre-calculated Config struct.
-// Purpose: Contains the core retry engine logic separated from option parsing.
-// Constraints: Requires a fully populated Config struct to operate correctly.
-// Thread-safety: Operates safely in concurrent contexts; relies on external state immutability.
-// Internal Logic: Keeping cfg as a value parameter prevents it from escaping to the heap
-// when no options are dynamically evaluated.
-func doWithConfig(ctx context.Context, fn func(ctx context.Context) error, cfg Config) error {
-	var lastErr error
-	for attempt := 0; attempt < cfg.MaxAttempts; attempt++ {
-		// Respect the caller's context lifecycle strictly by intercepting cancellations
-		// before doing any work, saving network/CPU cycles on aborted processes.
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		lastErr = fn(ctx)
-		if lastErr == nil {
-			return nil
-		}
-
-		// Delegate error introspection to the caller's defined RetryIf condition,
-		// allowing immediate bail-outs for deterministic, unrecoverable errors like 404s.
-		if !cfg.RetryIf(lastErr) {
-			return lastErr
-		}
-
-		if attempt < cfg.MaxAttempts-1 {
-			delay := calculateDelay(&cfg, attempt)
-			// Sleep block multiplexed with the context listener. Ensures that if the context
-			// expires during a long exponential backoff sleep, we awake and return instantly.
-			// Internal Logic Deep-Dive: We use a `select` block combining `ctx.Done()` with an explicitly instantiated `time.NewTimer(delay)` so that if a massive exponential backoff initiates (e.g., a 10 second sleep), but the incoming request context is suddenly cancelled by the client after 1 second, the goroutine cleanly wakes up and immediately stops the timer (`timer.Stop()`), exiting without needlessly leaking memory or tying up thread resources for the remaining 9 seconds.
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-				timer.Stop()
-			}
-		}
-	}
-
-	// Chain the sentinel error with the underlying error so the caller can inspect
-	// the final failure cause using errors.Is or errors.As.
-	return errors.Join(ErrMaxAttemptsReached, lastErr)
+	_, err := DoWithValue[struct{}](ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, fn(ctx)
+	}, opts...)
+	return err
 }
 
 // DoWithValue protects an opaque code segment demanding a concrete return payload in a highly fault-tolerant protective layer, actively resolving intermittent disruptions until retrieving valid data safely.
@@ -297,7 +237,7 @@ func doWithValueWithConfig[T any](ctx context.Context, fn func(ctx context.Conte
 		}
 		lastErr = err
 
-		if !cfg.RetryIf(lastErr) {
+		if cfg.RetryIf != nil && !cfg.RetryIf(lastErr) {
 			return zero, lastErr
 		}
 
@@ -323,7 +263,7 @@ func doWithValueWithConfig[T any](ctx context.Context, fn func(ctx context.Conte
 // Purpose: Applies hard mathematical bounds to prevent extreme sleep times
 // and safely injects cryptographic randomness if full jitter is configured.
 // Constraints: An internal calculation helper.
-// Thread-safety: Relies on `crypto/rand` which handles concurrent random draws safely.
+// Thread-safety: Relies on `math/rand/v2` which handles concurrent random draws safely.
 func calculateDelay(cfg *Config, attempt int) time.Duration {
 	var delay time.Duration
 	switch cfg.Strategy {
@@ -352,10 +292,7 @@ func calculateDelay(cfg *Config, attempt int) time.Duration {
 
 	if cfg.Jitter && delay > 0 {
 		// Full jitter: random value between 0 and delay.
-		jitterVal, err := rand.Int(randReader, big.NewInt(int64(delay)))
-		if err == nil {
-			delay = time.Duration(jitterVal.Int64())
-		}
+		delay = time.Duration(rand.Int64N(int64(delay))) // #nosec G404 -- non-cryptographic backoff jitter
 	}
 
 	return delay
