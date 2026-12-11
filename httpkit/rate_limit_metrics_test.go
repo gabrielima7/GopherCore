@@ -23,8 +23,8 @@ func TestRateLimitBypassRespectsCustomMetricsPath(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/internal/metrics", nil)
 	rr := httptest.NewRecorder()
 	r.ServeHTTP(rr, req)
-	if rr.Code == http.StatusTooManyRequests {
-		t.Fatalf("expected custom metrics path to bypass rate limiter, got %d", rr.Code)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected custom metrics path to return 200 without rate limiting, got %d", rr.Code)
 	}
 
 	// Default /metrics path must NOT bypass rate limiting when MetricsPath is customized.
