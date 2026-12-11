@@ -30,12 +30,10 @@ Gopher Core is a collection of production-ready Go packages designed to accelera
 | [`retry`](#retry) | Retry logic with exponential backoff and jitter |
 | [`circuitbreaker`](#circuit-breaker) | Circuit breaker pattern for fault tolerance |
 | [`guard`](#guard) | Input validation and sanitization |
-| [`jsonutil`](#json-utilities) | Fast JSON encoding/decoding via `goccy/go-json` |
 | [`httpkit`](#http-toolkit) | Chi router with security middleware, rate limiting, CORS |
 | [`grpckit`](#grpc-toolkit) | Production-ready gRPC server/client with recovery and logging |
 | [`dbkit`](#database-toolkit) | Database connections via sqlx + migration management |
 | [`async`](#async-helpers) | Safe goroutine management with panic recovery |
-| [`logkit`](#structured-logs) | Structured logging in JSON format via `log/slog` |
 | [`cachekit`](#cache-layer) | Unified cache interface with Redis and in-memory implementations |
 
 ---
@@ -177,21 +175,6 @@ clean := guard.SanitizeString("hello\x00world")  // "helloworld"
 text := guard.StripHTML("<script>alert(1)</script>") // "alert(1)"
 ```
 
-### JSON Utilities
-
-Fast JSON encoding/decoding, API-compatible with `encoding/json`.
-
-```go
-import "github.com/gabrielima7/GopherCore/jsonutil"
-
-data, _ := jsonutil.Marshal(myStruct)
-_ = jsonutil.Unmarshal(data, &result)
-
-// Streaming
-enc := jsonutil.NewEncoder(w)
-dec := jsonutil.NewDecoder(r)
-```
-
 ### HTTP Toolkit
 
 Chi-based router with security middleware pre-configured.
@@ -238,7 +221,6 @@ Production-ready gRPC abstraction with mandatory panic recovery and structured l
 import "github.com/gabrielima7/GopherCore/grpckit"
 
 srv := grpckit.NewServer(
-    grpckit.WithServerAddress(":50051"),
     grpckit.WithServerLogger(myLogger),
     // grpckit.WithServerTLS(tlsConfig),
 )
@@ -285,31 +267,10 @@ if err != nil {
 }
 
 // Run migrations
-err = dbkit.RunMigrations(db, "postgres", pgDriver, "file://./migrations")
+err = dbkit.RunMigrations("postgres", pgDriver, "file://./migrations")
 
 // Health check
-err = dbkit.HealthCheck(ctx, db)
-```
-
-### Structured Logs
-
-A simple configuration using Go's native `log/slog` to output application logs in JSON format, making them easier to ingest by platforms like Datadog or Elasticsearch.
-
-```go
-import "github.com/gabrielima7/GopherCore/logkit"
-import "log/slog"
-
-// Initialize the global logger
-logkit.Initialize(
-    logkit.WithLevel(slog.LevelInfo),
-)
-
-slog.Info("user logged in", "user_id", 123, "ip", "192.168.1.1")
-// Output: {"time":"2023-10-27T10:00:00Z","level":"INFO","msg":"user logged in","user_id":123,"ip":"192.168.1.1"}
-
-// Or create a local logger
-logger := logkit.NewLogger(logkit.WithLevel(slog.LevelDebug))
-logger.Debug("debugging request")
+err = db.PingContext(ctx)
 ```
 
 ### Cache Layer

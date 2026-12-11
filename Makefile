@@ -77,7 +77,7 @@ test:
 ## fuzz: Run fuzz tests for 30s per package
 fuzz:
 	@echo "==> Running fuzz tests..."
-	@for pkg in async config dbkit grpckit httpkit logkit result retry circuitbreaker guard jsonutil cachekit; do \
+	@for pkg in async config dbkit grpckit httpkit result retry circuitbreaker guard cachekit; do \
 		echo "  -> Fuzzing $$pkg..."; \
 		output=""; status=0; \
 		for f in $$(go test -list=Fuzz ./$$pkg/ | grep "^Fuzz"); do \
