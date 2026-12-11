@@ -113,14 +113,8 @@ security:
 ## vulncheck: Run govulncheck dependency vulnerability check
 vulncheck:
 	@echo "==> Running govulncheck..."
-	@set -e; \
-	VER="$$(go env GOVERSION)"; \
-	case "$$VER" in \
-		go1.26.11) export GOTOOLCHAIN=go1.26.12 ;; \
-		go1.27.4)  export GOTOOLCHAIN=go1.27.5 ;; \
-	esac; \
-	go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION); \
-	GOBIN_PATH="$$(go env GOBIN)"; \
+	@go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	@GOBIN_PATH="$$(go env GOBIN)"; \
 	if [ -z "$$GOBIN_PATH" ]; then \
 		GOBIN_PATH="$$(go env GOPATH)/bin"; \
 	fi; \

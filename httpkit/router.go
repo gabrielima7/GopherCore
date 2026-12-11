@@ -311,10 +311,7 @@ func NewRouter(opts ...RouterOption) *chi.Mux {
 	} else if cfg.RateLimit > 0 {
 		burst := cfg.RateBurst
 		if burst <= 0 {
-			burst = int(cfg.RateLimit)
-			if burst < 1 {
-				burst = 1
-			}
+			burst = max(int(cfg.RateLimit), 1)
 		}
 		limiter := rate.NewLimiter(rate.Limit(cfg.RateLimit), burst)
 		r.Use(rateLimitMiddleware(limiter, cfg.MetricsPath))
