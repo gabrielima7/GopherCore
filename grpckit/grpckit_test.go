@@ -1038,6 +1038,7 @@ func TestNewServer_PanicLoggedWithCodeAndDuration(t *testing.T) {
 		t.Fatalf("expected codes.Internal, got %v", status.Code(err))
 	}
 
+	srv.GracefulStop()
 	logged := logBuf.String()
 	if !strings.Contains(logged, "grpc: unary handler panic recovered") {
 		t.Errorf("expected panic recovery log entry; got:\n%s", logged)
