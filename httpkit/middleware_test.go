@@ -416,12 +416,41 @@ func TestMiddleware_TableDriven(t *testing.T) {
 			t.Errorf("expected Retry-After: 1, got %q", rr2.Header().Get("Retry-After"))
 		}
 
-		// Third request to /metrics (bypasses limiter even though token bucket is exhausted)
+		// Third request to /metrics is NOT bypassed by default RateLimitMiddleware.
 		req3 := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 		rr3 := httptest.NewRecorder()
 		handler.ServeHTTP(rr3, req3)
-		if rr3.Code != http.StatusOK {
-			t.Errorf("expected /metrics request to be OK (bypassed), got %d", rr3.Code)
+		if rr3.Code != http.StatusTooManyRequests {
+			t.Errorf("expected /metrics request to be 429 without bypassPath, got %d", rr3.Code)
+		}
+	})
+
+	t.Run("rateLimitMiddleware Custom Bypass Path", func(t *testing.T) {
+		limiter := rate.NewLimiter(0.0001, 1)
+		handler := rateLimitMiddleware(limiter, "/internal/metrics")(dummyHandler)
+
+		// Consume burst
+		req1 := httptest.NewRequest(http.MethodGet, "/", nil)
+		rr1 := httptest.NewRecorder()
+		handler.ServeHTTP(rr1, req1)
+		if rr1.Code != http.StatusOK {
+			t.Errorf("expected first request OK, got %d", rr1.Code)
+		}
+
+		// Configured bypassPath succeeds even when bucket is exhausted
+		req2 := httptest.NewRequest(http.MethodGet, "/internal/metrics", nil)
+		rr2 := httptest.NewRecorder()
+		handler.ServeHTTP(rr2, req2)
+		if rr2.Code != http.StatusOK {
+			t.Errorf("expected /internal/metrics to bypass limiter, got %d", rr2.Code)
+		}
+
+		// Other paths including /metrics remain throttled
+		req3 := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		rr3 := httptest.NewRecorder()
+		handler.ServeHTTP(rr3, req3)
+		if rr3.Code != http.StatusTooManyRequests {
+			t.Errorf("expected /metrics to be 429, got %d", rr3.Code)
 		}
 	})
 

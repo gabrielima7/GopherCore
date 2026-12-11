@@ -67,6 +67,10 @@ type RateLimiter interface {
 // concurrent execution across thousands of requests.
 // Internal Logic Deep-Dive: We implement a zero-allocation short-circuit path when `limiter.Allow()` fails. By utilizing hardcoded JSON strings via `w.Write()` and setting canonical headers instantly, we aggressively terminate illegitimate traffic with O(1) complexity, safeguarding CPU cycles from expensive JSON serialization operations during layer 7 application floods.
 func RateLimitMiddleware(limiter RateLimiter) func(http.Handler) http.Handler {
+	return rateLimitMiddleware(limiter, "")
+}
+
+func rateLimitMiddleware(limiter RateLimiter, bypassPath string) func(http.Handler) http.Handler {
 	if limiter == nil {
 		return func(next http.Handler) http.Handler {
 			return next
@@ -79,8 +83,8 @@ func RateLimitMiddleware(limiter RateLimiter) func(http.Handler) http.Handler {
 				w.WriteHeader(499)
 				return
 			}
-			// Bypass rate limiting for telemetry metrics endpoint to prevent monitoring blackouts.
-			if r.URL.Path == "/metrics" {
+			// Bypass rate limiting only for an explicitly configured path (e.g., telemetry metrics endpoint).
+			if bypassPath != "" && r.URL.Path == bypassPath {
 				next.ServeHTTP(w, r)
 				return
 			}
