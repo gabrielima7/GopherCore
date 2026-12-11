@@ -9,21 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang-migrate/migrate/v4/database"
 	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/golang-migrate/migrate/v4/source/file"
-	"github.com/jmoiron/sqlx"
 )
-
-type errCloseDriver struct {
-	database.Driver
-	closeErr error
-}
-
-func (d *errCloseDriver) Close() error {
-	_ = d.Driver.Close()
-	return d.closeErr
-}
 
 type errCloseSource struct {
 	source.Driver
@@ -104,49 +92,21 @@ func getSourceURLs(t *testing.T) (string, string) {
 func TestRunMigrations_CloseErrors(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("database/sql.(*DB).connectionOpener"))
 	dbPath := newTestMigrationEnv(t)
-	sourceURL, errSourceURL := getSourceURLs(t)
+	_, errSourceURL := getSourceURLs(t)
 
-	tests := []struct {
-		name          string
-		sourceURL     string
-		wrapDriver    func(database.Driver) database.Driver
-		expectedError string
-	}{
-		{
-			name:      "Database close error",
-			sourceURL: sourceURL,
-			wrapDriver: func(d database.Driver) database.Driver {
-				return &errCloseDriver{Driver: d, closeErr: errors.New("simulated db close error")}
-			},
-			expectedError: "simulated db close error",
-		},
-		{
-			name:      "Source close error",
-			sourceURL: errSourceURL,
-			wrapDriver: func(d database.Driver) database.Driver {
-				return d
-			},
-			expectedError: "simulated source close error",
-		},
-	}
+	t.Run("Source close error", func(t *testing.T) {
+		rawDB := openDB(t, dbPath)
+		defer mustCloseMigration(t, rawDB)
+		realDriver := newDriver(t, rawDB)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rawDB := openDB(t, dbPath)
-			realDriver := newDriver(t, rawDB)
-			db := sqlx.NewDb(rawDB, "sqlite3")
-
-			driver := tt.wrapDriver(realDriver)
-			err := RunMigrations(db, "sqlite3", driver, tt.sourceURL)
-
-			if err == nil {
-				t.Fatal("expected error, got nil")
-			}
-			if err.Error() != tt.expectedError {
-				t.Fatalf("expected %q, got %q", tt.expectedError, err.Error())
-			}
-		})
-	}
+		err := RunMigrations("sqlite3", realDriver, errSourceURL)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if err.Error() != "simulated source close error" {
+			t.Fatalf("expected %q, got %q", "simulated source close error", err.Error())
+		}
+	})
 }
 
 func TestRollbackMigrations_CloseErrors(t *testing.T) {
@@ -154,101 +114,45 @@ func TestRollbackMigrations_CloseErrors(t *testing.T) {
 	dbPath := newTestMigrationEnv(t)
 	sourceURL, errSourceURL := getSourceURLs(t)
 
-	tests := []struct {
-		name          string
-		sourceURL     string
-		wrapDriver    func(database.Driver) database.Driver
-		expectedError string
-	}{
-		{
-			name:      "Database close error",
-			sourceURL: sourceURL,
-			wrapDriver: func(d database.Driver) database.Driver {
-				return &errCloseDriver{Driver: d, closeErr: errors.New("simulated db close error")}
-			},
-			expectedError: "simulated db close error",
-		},
-		{
-			name:      "Source close error",
-			sourceURL: errSourceURL,
-			wrapDriver: func(d database.Driver) database.Driver {
-				return d
-			},
-			expectedError: "simulated source close error",
-		},
-	}
+	t.Run("Source close error", func(t *testing.T) {
+		// Pre-apply migrations for the step to work
+		rawDBInit := openDB(t, dbPath)
+		defer mustCloseMigration(t, rawDBInit)
+		initDriver := newDriver(t, rawDBInit)
+		if err := RunMigrations("sqlite3", initDriver, sourceURL); err != nil {
+			t.Fatalf("failed to init migrations: %v", err)
+		}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Pre-apply migrations for the step to work
-			rawDBInit := openDB(t, dbPath)
-			initDriver := newDriver(t, rawDBInit)
-			dbInit := sqlx.NewDb(rawDBInit, "sqlite3")
-			err := RunMigrations(dbInit, "sqlite3", initDriver, sourceURL)
-			if err != nil {
-				t.Fatalf("failed to init migrations: %v", err)
-			}
+		rawDB := openDB(t, dbPath)
+		defer mustCloseMigration(t, rawDB)
+		realDriver := newDriver(t, rawDB)
 
-			rawDB := openDB(t, dbPath)
-			realDriver := newDriver(t, rawDB)
-			db := sqlx.NewDb(rawDB, "sqlite3")
-
-			driver := tt.wrapDriver(realDriver)
-			err = RollbackMigrations(db, "sqlite3", driver, tt.sourceURL, 1)
-
-			if err == nil {
-				t.Fatal("expected error, got nil")
-			}
-			if err.Error() != tt.expectedError {
-				t.Fatalf("expected %q, got %q", tt.expectedError, err.Error())
-			}
-		})
-	}
+		err := RollbackMigrations("sqlite3", realDriver, errSourceURL, 1)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if err.Error() != "simulated source close error" {
+			t.Fatalf("expected %q, got %q", "simulated source close error", err.Error())
+		}
+	})
 }
 
 func TestGetMigrationVersion_CloseErrors(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("database/sql.(*DB).connectionOpener"))
 	dbPath := newTestMigrationEnv(t)
-	sourceURL, errSourceURL := getSourceURLs(t)
+	_, errSourceURL := getSourceURLs(t)
 
-	tests := []struct {
-		name          string
-		sourceURL     string
-		wrapDriver    func(database.Driver) database.Driver
-		expectedError string
-	}{
-		{
-			name:      "Database close error",
-			sourceURL: sourceURL,
-			wrapDriver: func(d database.Driver) database.Driver {
-				return &errCloseDriver{Driver: d, closeErr: errors.New("simulated db close error")}
-			},
-			expectedError: "simulated db close error",
-		},
-		{
-			name:      "Source close error",
-			sourceURL: errSourceURL,
-			wrapDriver: func(d database.Driver) database.Driver {
-				return d
-			},
-			expectedError: "simulated source close error",
-		},
-	}
+	t.Run("Source close error", func(t *testing.T) {
+		rawDB := openDB(t, dbPath)
+		defer mustCloseMigration(t, rawDB)
+		realDriver := newDriver(t, rawDB)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rawDB := openDB(t, dbPath)
-			realDriver := newDriver(t, rawDB)
-
-			driver := tt.wrapDriver(realDriver)
-			_, err := GetMigrationVersion("sqlite3", driver, tt.sourceURL)
-
-			if err == nil {
-				t.Fatal("expected error, got nil")
-			}
-			if err.Error() != tt.expectedError {
-				t.Fatalf("expected %q, got %q", tt.expectedError, err.Error())
-			}
-		})
-	}
+		_, err := GetMigrationVersion("sqlite3", realDriver, errSourceURL)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if err.Error() != "simulated source close error" {
+			t.Fatalf("expected %q, got %q", "simulated source close error", err.Error())
+		}
+	})
 }

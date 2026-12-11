@@ -61,9 +61,6 @@ func InitSDK(ctx context.Context, serviceName string) (func(context.Context) err
 		return nil, err
 	}
 
-	// Internal Logic Deep-Dive: We must explicitly set a global TextMapPropagator so that the OpenTelemetry instrumentation natively understands how to inject and extract `traceparent` and `baggage` headers across network boundaries. Without this, distributed tracing breaks immediately when a request leaves this microservice to call another.
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
-
 	// 1. Initialize Traces
 	traceExporter, err := newTraceExporter(ctx)
 	if err != nil {
@@ -73,7 +70,6 @@ func InitSDK(ctx context.Context, serviceName string) (func(context.Context) err
 		sdktrace.WithBatcher(traceExporter),
 		sdktrace.WithResource(res),
 	)
-	otel.SetTracerProvider(tp)
 
 	// 2. Initialize Metrics (Prometheus Exporter)
 	metricExporter, err := newMetricExporter()
@@ -85,6 +81,10 @@ func InitSDK(ctx context.Context, serviceName string) (func(context.Context) err
 		sdkmetric.WithReader(metricExporter),
 		sdkmetric.WithResource(res),
 	)
+
+	// Internal Logic Deep-Dive: Register global propagator and providers only after all exporters succeed so partial failure never leaves a closed global TracerProvider.
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
+	otel.SetTracerProvider(tp)
 	otel.SetMeterProvider(mp)
 
 	shutdown := func(ctx context.Context) error {

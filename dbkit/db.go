@@ -184,12 +184,3 @@ func MustConnect(ctx context.Context, driver, dsn string, opts ...Option) *sqlx.
 	}
 	return db
 }
-
-// HealthCheck sends a rapid, lightweight verification packet directly to the underlying SQL driver engine to explicitly re-validate the current network socket stability state.
-// Purpose: Assesses database liveliness dynamically.
-// Constraints: It respects context timeouts and cancellations to prevent unbounded blocking.
-// Thread-safety: Safe for concurrent use as the database connection pool internalizes locks.
-// Internal Logic Deep-Dive: By injecting context cancellation directly into PingContext, we prevent temporary database network partitions from deadlocking the health-check goroutines.
-func HealthCheck(ctx context.Context, db *sqlx.DB) error {
-	return db.PingContext(ctx)
-}

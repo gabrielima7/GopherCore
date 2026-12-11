@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/exporters/prometheus"
 	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 func TestInitSDK(t *testing.T) {
@@ -150,5 +151,35 @@ func TestInitSDK(t *testing.T) {
 				tt.verify(t, ctx, shutdown)
 			}
 		})
+	}
+}
+
+func TestInitSDK_MetricExporterErrorPreservesGlobalTracerProvider(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"), goleak.IgnoreTopFunction("go.opentelemetry.io/otel/sdk/trace.(*batchSpanProcessor).processQueue"))
+
+	origMetricExporter := newMetricExporter
+	defer func() { newMetricExporter = origMetricExporter }()
+
+	prevTP := otel.GetTracerProvider()
+	sentinelTP := sdktrace.NewTracerProvider()
+	otel.SetTracerProvider(sentinelTP)
+	defer func() {
+		otel.SetTracerProvider(prevTP)
+		_ = sentinelTP.Shutdown(context.Background())
+	}()
+
+	newMetricExporter = func(opts ...prometheus.Option) (*prometheus.Exporter, error) {
+		return nil, errors.New("simulated metric exporter error")
+	}
+
+	shutdown, err := InitSDK(context.Background(), "test-service-metric-fail")
+	if err == nil {
+		t.Fatal("expected error from InitSDK when metric exporter fails, got nil")
+	}
+	if shutdown != nil {
+		t.Fatal("expected nil shutdown function on error")
+	}
+	if got := otel.GetTracerProvider(); got != sentinelTP {
+		t.Fatalf("expected global TracerProvider to remain unchanged on metric exporter failure")
 	}
 }

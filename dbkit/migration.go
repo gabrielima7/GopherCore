@@ -11,27 +11,26 @@ import (
 	"github.com/golang-migrate/migrate/v4/database"
 	// Source driver for file-based migrations.
 	_ "github.com/golang-migrate/migrate/v4/source/file"
-	"github.com/jmoiron/sqlx"
 )
 
-// MigrationConfig structures the mandatory routing parameters required to interface the schema migrator with physical filesystem directories and logical database drivers.
-// Purpose: Bundles migration source and database driver configs.
-// Constraints: Must point to a valid driver and source URL.
-// Thread-safety: Read-only after instantiation.
-// Internal Logic Deep-Dive: Segregating migration configuration allows for separate CLI tools to run migrations out-of-band.
-type MigrationConfig struct {
-	// SourceURL is the location of the migration files.
-	// Purpose: Location of the migration files.
-	// Constraints: Standard golang-migrate format URL.
-	// Thread-safety: Read-only string.
-	// Internal Logic Deep-Dive: Directs the migration engine to the correct local or remote schema definition path.
-	SourceURL string
-	// DatabaseName is the name of the database to migrate.
-	// Purpose: Name of the database to migrate.
-	// Constraints: Cannot be empty.
-	// Thread-safety: Read-only string.
-	// Internal Logic Deep-Dive: Defines the logical database target within the broader database cluster.
-	DatabaseName string
+type noCloseDriver struct {
+	database.Driver
+}
+
+func (noCloseDriver) Close() error { return nil }
+
+func newMigrator(driverName string, driver database.Driver, sourceURL string) (*migrate.Migrate, error) {
+	if driver == nil {
+		return nil, errors.New("dbkit: driver is required")
+	}
+	return migrate.NewWithDatabaseInstance(sourceURL, driverName, noCloseDriver{driver})
+}
+
+func closeSource(m *migrate.Migrate, err *error) {
+	sourceErr, _ := m.Close()
+	if sourceErr != nil && *err == nil {
+		*err = sourceErr
+	}
 }
 
 // RunMigrations commands a forward-moving schema reconciliation, scanning the specified source directory for pending DDL patches and applying them iteratively to the active database connection.
@@ -40,23 +39,13 @@ type MigrationConfig struct {
 // a transaction depending on the underlying database engine. Ensure backups are available.
 // Thread-safety: Operations are inherently stateful on the database side; concurrent migration execution from
 // multiple nodes is usually handled safely by golang-migrate's internal advisory locks.
-// Internal Logic Deep-Dive: A strict defer block explicitly drops the migration source and DB driver instances (`m.Close()`). If these advisory connection locks aren't properly released due to an unhandled migration crash, future deployment pipelines will infinitely hang while attempting to acquire the stale database locks.
-func RunMigrations(db *sqlx.DB, driverName string, driver database.Driver, sourceURL string) (err error) {
-	m, err := migrate.NewWithDatabaseInstance(sourceURL, driverName, driver)
+// Internal Logic Deep-Dive: Wraps the driver in noCloseDriver so `m.Close()` closes only the migration source and never closes the caller's live `*sql.DB` pool.
+func RunMigrations(driverName string, driver database.Driver, sourceURL string) (err error) {
+	m, err := newMigrator(driverName, driver, sourceURL)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		// Ensures the migration engine drops its internal connections and advisory locks
-		// cleanly, regardless of whether the migration succeeded or failed.
-		sourceErr, dbErr := m.Close()
-		if sourceErr != nil && err == nil {
-			err = sourceErr
-		}
-		if dbErr != nil && err == nil {
-			err = dbErr
-		}
-	}()
+	defer closeSource(m, &err)
 
 	// ErrNoChange is explicitly ignored because reaching the target version successfully
 	// without applying new steps is considered a valid, non-erroneous terminal state.
@@ -72,20 +61,12 @@ func RunMigrations(db *sqlx.DB, driverName string, driver database.Driver, sourc
 // rolling back these types of operations transactionally.
 // Thread-safety: Concurrent execution relies on the underlying golang-migrate advisory locks on the DB.
 // Internal Logic Deep-Dive: Reads the schema history table strictly sequentially to undo DDL operations safely.
-func RollbackMigrations(db *sqlx.DB, driverName string, driver database.Driver, sourceURL string, steps int) (err error) {
-	m, err := migrate.NewWithDatabaseInstance(sourceURL, driverName, driver)
+func RollbackMigrations(driverName string, driver database.Driver, sourceURL string, steps int) (err error) {
+	m, err := newMigrator(driverName, driver, sourceURL)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		sourceErr, dbErr := m.Close()
-		if sourceErr != nil && err == nil {
-			err = sourceErr
-		}
-		if dbErr != nil && err == nil {
-			err = dbErr
-		}
-	}()
+	defer closeSource(m, &err)
 
 	// A value of 0 or below signals a total teardown, dropping all schema versions dynamically.
 	// Internal Logic Deep-Dive: When `steps <= 0` is supplied, we intercept the command and execute `m.Down()` directly. This cleanly strips the entire schema back to bare metal in one go, avoiding loop iterations over undefined step intervals.
@@ -130,19 +111,11 @@ type MigrationVersion struct {
 // Thread-safety: Safe for concurrent queries across multiple nodes reading state.
 // Internal Logic Deep-Dive: Always queries the master node to prevent split-brain issues due to replication lag.
 func GetMigrationVersion(driverName string, driver database.Driver, sourceURL string) (mv MigrationVersion, err error) {
-	m, err := migrate.NewWithDatabaseInstance(sourceURL, driverName, driver)
+	m, err := newMigrator(driverName, driver, sourceURL)
 	if err != nil {
 		return MigrationVersion{}, err
 	}
-	defer func() {
-		sourceErr, dbErr := m.Close()
-		if sourceErr != nil && err == nil {
-			err = sourceErr
-		}
-		if dbErr != nil && err == nil {
-			err = dbErr
-		}
-	}()
+	defer closeSource(m, &err)
 
 	version, dirty, verErr := m.Version()
 	if verErr != nil {
