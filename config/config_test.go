@@ -425,7 +425,7 @@ func TestLoad_SelfReferentialStructNoOverflow(t *testing.T) {
 		Next *Node
 	}
 	var cfg Node
-	if err := Load(&cfg); err != nil {
+	if err := config.Load(&cfg); err != nil {
 		t.Fatalf("unexpected error on self-referential struct: %v", err)
 	}
 	if cfg.Val != "ok" {
@@ -442,7 +442,7 @@ func TestLoad_TimePointerEnv(t *testing.T) {
 		Start *time.Time `env:"TEST_START_PTR"`
 	}
 	var cfg Cfg
-	if err := Load(&cfg); err != nil {
+	if err := config.Load(&cfg); err != nil {
 		t.Fatalf("unexpected error loading *time.Time: %v", err)
 	}
 	if cfg.Start == nil || cfg.Start.Year() != 2026 {

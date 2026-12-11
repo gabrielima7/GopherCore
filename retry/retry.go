@@ -292,7 +292,7 @@ func calculateDelay(cfg *Config, attempt int) time.Duration {
 
 	if cfg.Jitter && delay > 0 {
 		// Full jitter: random value between 0 and delay.
-		delay = time.Duration(rand.Int64N(int64(delay)))
+		delay = time.Duration(rand.Int64N(int64(delay))) // #nosec G404 -- non-cryptographic backoff jitter
 	}
 
 	return delay

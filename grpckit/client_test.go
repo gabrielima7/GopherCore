@@ -6,6 +6,7 @@ import (
 	"go.uber.org/goleak"
 	"net"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -250,6 +251,9 @@ func TestParseDialAddr(t *testing.T) {
 }
 
 func TestNewClient_UnixSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix domain sockets unsupported on Windows")
+	}
 	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"), goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"))
 
 	sockPath := filepath.Join(t.TempDir(), "grpckit.sock")

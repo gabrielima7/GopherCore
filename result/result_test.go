@@ -190,7 +190,7 @@ func TestUnwrapOrElse(t *testing.T) {
 			name: "failure with nil error explicitly handled",
 			res:  Err[int](nil),
 			fn: func(err error) int {
-				if err == nil {
+				if errors.Is(err, ErrEmptyResult) {
 					return 99
 				}
 				return 0
