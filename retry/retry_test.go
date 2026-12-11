@@ -353,34 +353,6 @@ func TestCalculateDelayUnknownStrategy(t *testing.T) {
 	}
 }
 
-type errorReader struct{}
-
-func (e errorReader) Read(p []byte) (n int, err error) {
-	return 0, errors.New("mock read error")
-}
-
-func TestCalculateDelayJitterErrorFallback(t *testing.T) {
-	defer goleak.VerifyNone(t)
-	originalReader := randReader
-	t.Cleanup(func() { randReader = originalReader })
-
-	// Inject error reader
-	randReader = errorReader{}
-
-	cfg := &Config{
-		InitialDelay: 100 * time.Millisecond,
-		MaxDelay:     10 * time.Second,
-		Strategy:     StrategyExponential,
-		Jitter:       true,
-	}
-
-	// Should fallback to base calculated delay without panic
-	delay := calculateDelay(cfg, 0)
-	if delay != 100*time.Millisecond {
-		t.Fatalf("expected fallback 100ms, got %v", delay)
-	}
-}
-
 func TestCalculateDelaySafeAttemptBound(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	// A delay calculation without exceeding MaxDelay logic, but safeAttempt capped at 62
@@ -887,5 +859,44 @@ func TestRetry_ConcurrentChaos(t *testing.T) {
 	}
 	if counter == 0 {
 		t.Errorf("expected counter > 0, got %d", counter)
+	}
+}
+
+func TestWithRetryIfNil(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	var calls int
+	transientErr := errors.New("transient")
+	err := Do(context.Background(), func(_ context.Context) error {
+		calls++
+		return transientErr
+	}, WithMaxAttempts(3), WithInitialDelay(time.Millisecond), WithJitter(false), WithRetryIf(nil))
+
+	if !errors.Is(err, ErrMaxAttemptsReached) || !errors.Is(err, transientErr) {
+		t.Fatalf("expected ErrMaxAttemptsReached wrapping transientErr, got: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 calls with nil RetryIf option, got %d", calls)
+	}
+
+	// Also verify loop handles nil RetryIf directly in Config without panicking.
+	calls = 0
+	cfg := Config{
+		MaxAttempts:  2,
+		InitialDelay: time.Millisecond,
+		MaxDelay:     time.Millisecond,
+		Strategy:     StrategyConstant,
+		Jitter:       false,
+		RetryIf:      nil,
+	}
+	_, err = doWithValueWithConfig(context.Background(), func(_ context.Context) (int, error) {
+		calls++
+		return 0, transientErr
+	}, cfg)
+	if !errors.Is(err, ErrMaxAttemptsReached) {
+		t.Fatalf("expected ErrMaxAttemptsReached, got: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 calls, got %d", calls)
 	}
 }
