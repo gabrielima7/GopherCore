@@ -289,14 +289,14 @@ func NewRouter(opts ...RouterOption) *chi.Mux {
 
 	// Rate limiting based on the x/time/rate token bucket algorithm.
 	if cfg.RateLimiter != nil {
-		r.Use(RateLimitMiddleware(cfg.RateLimiter))
+		r.Use(rateLimitMiddleware(cfg.RateLimiter, cfg.MetricsPath))
 	} else if cfg.RateLimit > 0 {
 		burst := cfg.RateBurst
 		if burst <= 0 {
-			burst = int(cfg.RateLimit)
+			burst = max(int(cfg.RateLimit), 1)
 		}
 		limiter := rate.NewLimiter(rate.Limit(cfg.RateLimit), burst)
-		r.Use(RateLimitMiddleware(limiter))
+		r.Use(rateLimitMiddleware(limiter, cfg.MetricsPath))
 	}
 
 	// CORS conditionally injected if origins are specified.
