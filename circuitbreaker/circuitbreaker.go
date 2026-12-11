@@ -402,7 +402,15 @@ func (b *Breaker) transitionTo(newState State) func() {
 // Internal Logic Deep-Dive: Explicitly resetting counters under the mutex ensures that edge-case concurrent requests passing through during a manual reset do not read partial state anomalies.
 func (b *Breaker) Reset() {
 	b.mu.Lock()
-	notify := b.transitionTo(StateClosed)
+	var notify func()
+	if b.state == StateClosed {
+		b.failureCount = 0
+		b.successCount = 0
+		b.halfOpenRequests = 0
+		b.generation++
+	} else {
+		notify = b.transitionTo(StateClosed)
+	}
 	b.mu.Unlock()
 	if notify != nil {
 		notify()

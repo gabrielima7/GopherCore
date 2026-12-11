@@ -19,14 +19,28 @@ type cacheItem struct {
 	expiration time.Time
 }
 
+const defaultMaxItems = 10000
+
+// InMemoryOption configures an InMemoryCache instance.
+type InMemoryOption func(*InMemoryCache)
+
+// WithMaxItems sets the maximum number of items stored in the cache.
+// Values <= 0 disable the item cap.
+func WithMaxItems(n int) InMemoryOption {
+	return func(c *InMemoryCache) {
+		c.maxItems = n
+	}
+}
+
 // InMemoryCache is a local, thread-safe, in-memory Cache implementation.
 // Purpose: Provides fast, local caching without external dependencies.
-// Constraints: Memory-bound. Does not automatically evict items based on memory pressure.
+// Constraints: Memory-bound; caps item count when maxItems > 0.
 // Thread-safety: Safe for concurrent use, synchronized via sync.RWMutex.
 // Internal Logic Deep-Dive: Uses RWMutex to drastically favor high read-throughput over write-contention in typical web workloads.
 type InMemoryCache struct {
 	mu        sync.RWMutex
 	items     map[string]cacheItem
+	maxItems  int
 	stopCh    chan struct{}
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -38,10 +52,17 @@ type InMemoryCache struct {
 // Constraints: Callers should call Close() to release background resources when done.
 // Thread-safety: Returns a thread-safe InMemoryCache.
 // Internal Logic Deep-Dive: Pre-allocates the underlying map to slightly reduce initial re-hashing overhead.
-func NewInMemoryCache(cleanupInterval time.Duration) *InMemoryCache {
+func NewInMemoryCache(cleanupInterval time.Duration, opts ...InMemoryOption) *InMemoryCache {
 	c := &InMemoryCache{
-		items:  make(map[string]cacheItem),
-		stopCh: make(chan struct{}),
+		items:    make(map[string]cacheItem),
+		maxItems: defaultMaxItems,
+		stopCh:   make(chan struct{}),
+	}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
 	}
 
 	if cleanupInterval > 0 {
@@ -143,8 +164,15 @@ func (c *InMemoryCache) Set(ctx context.Context, key string, value []byte, expir
 		return err
 	}
 
+	if expiration < 0 {
+		c.mu.Lock()
+		delete(c.items, key)
+		c.mu.Unlock()
+		return nil
+	}
+
 	var exp time.Time
-	if expiration != 0 {
+	if expiration > 0 {
 		exp = time.Now().Add(expiration)
 	}
 
@@ -155,12 +183,43 @@ func (c *InMemoryCache) Set(ctx context.Context, key string, value []byte, expir
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.maxItems > 0 {
+		if _, exists := c.items[key]; !exists && len(c.items) >= c.maxItems {
+			c.evictOneLocked(time.Now())
+		}
+	}
+
 	c.items[key] = cacheItem{
 		value:      valCopy,
 		expiration: exp,
 	}
 
 	return nil
+}
+
+const maxEvictSamples = 16
+
+func (c *InMemoryCache) evictOneLocked(now time.Time) {
+	var fallbackKey string
+	hasFallback := false
+	sampled := 0
+	for k, v := range c.items {
+		if !v.expiration.IsZero() && now.After(v.expiration) {
+			delete(c.items, k)
+			return
+		}
+		if !hasFallback {
+			fallbackKey = k
+			hasFallback = true
+		}
+		sampled++
+		if sampled >= maxEvictSamples {
+			break
+		}
+	}
+	if hasFallback {
+		delete(c.items, fallbackKey)
+	}
 }
 
 // Get retrieves a value from the memory cache.

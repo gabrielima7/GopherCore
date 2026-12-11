@@ -349,3 +349,103 @@ func TestLoad_Coverage(t *testing.T) {
 	}
 	_ = cfg.unexported
 }
+
+func TestLoad_OptionalNilSubConfig(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	type SubConfig struct {
+		Endpoint string `env:"OPT_SUB_ENDPOINT"`
+		Port     int    `env:"OPT_SUB_PORT"`
+	}
+	type RootConfig struct {
+		Name string     `env:"OPT_APP_NAME" envDefault:"app"`
+		Sub  *SubConfig
+	}
+
+	var cfg RootConfig
+	if err := config.Load(&cfg); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if cfg.Sub != nil {
+		t.Fatalf("expected optional Sub to remain nil when unset, got %+v", cfg.Sub)
+	}
+
+	t.Setenv("OPT_SUB_ENDPOINT", "https://example.com")
+	var cfgSet RootConfig
+	if err := config.Load(&cfgSet); err != nil {
+		t.Fatalf("expected no error when env set, got %v", err)
+	}
+	if cfgSet.Sub == nil {
+		t.Fatal("expected optional Sub to be allocated when env set")
+	}
+	if cfgSet.Sub.Endpoint != "https://example.com" {
+		t.Errorf("expected Endpoint https://example.com, got %q", cfgSet.Sub.Endpoint)
+	}
+}
+
+func TestLoad_TimeField(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	type TimeConfig struct {
+		StartedAt time.Time `env:"START_TIME"`
+	}
+
+	const ts = "2026-05-01T12:30:00Z"
+	t.Setenv("START_TIME", ts)
+
+	var cfg TimeConfig
+	if err := config.Load(&cfg); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	want, _ := time.Parse(time.RFC3339, ts)
+	if !cfg.StartedAt.Equal(want) {
+		t.Errorf("expected StartedAt %v, got %v", want, cfg.StartedAt)
+	}
+
+	t.Setenv("START_TIME", "not-a-timestamp")
+	var badCfg TimeConfig
+	if err := config.Load(&badCfg); err == nil {
+		t.Fatal("expected error for invalid RFC3339 timestamp, got nil")
+	}
+
+	type CustomStruct struct {
+		X int
+	}
+	type UnsupportedStructConfig struct {
+		Custom CustomStruct `env:"CUSTOM_STRUCT"`
+	}
+	t.Setenv("CUSTOM_STRUCT", "anything")
+	var unsupported UnsupportedStructConfig
+	if err := config.Load(&unsupported); err == nil || !strings.Contains(err.Error(), "unsupported type") {
+		t.Fatalf("expected unsupported type error for tagged struct, got %v", err)
+	}
+}
+
+func TestLoad_SelfReferentialStructNoOverflow(t *testing.T) {
+	type Node struct {
+		Val  string `env:"TEST_NODE_VAL" envDefault:"ok"`
+		Next *Node
+	}
+	var cfg Node
+	if err := Load(&cfg); err != nil {
+		t.Fatalf("unexpected error on self-referential struct: %v", err)
+	}
+	if cfg.Val != "ok" {
+		t.Fatalf("expected Val=ok, got %q", cfg.Val)
+	}
+	if cfg.Next != nil {
+		t.Fatalf("expected Next to stay nil to avoid cycle, got %+v", cfg.Next)
+	}
+}
+
+func TestLoad_TimePointerEnv(t *testing.T) {
+	t.Setenv("TEST_START_PTR", "2026-12-11T12:00:00Z")
+	type Cfg struct {
+		Start *time.Time `env:"TEST_START_PTR"`
+	}
+	var cfg Cfg
+	if err := Load(&cfg); err != nil {
+		t.Fatalf("unexpected error loading *time.Time: %v", err)
+	}
+	if cfg.Start == nil || cfg.Start.Year() != 2026 {
+		t.Fatalf("expected non-nil 2026 time, got %v", cfg.Start)
+	}
+}
