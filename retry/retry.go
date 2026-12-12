@@ -132,7 +132,9 @@ func WithMaxAttempts(n int) Option {
 // Internal Logic Deep-Dive: Setting a deterministic lower-bound effectively seeds the exponential degradation strategy to guarantee immediate downstream relief during transient disruptions.
 func WithInitialDelay(d time.Duration) Option {
 	return func(c *Config) {
-		c.InitialDelay = d
+		if d >= 0 {
+			c.InitialDelay = d
+		}
 	}
 }
 
@@ -143,7 +145,9 @@ func WithInitialDelay(d time.Duration) Option {
 // Internal Logic Deep-Dive: Critically truncates the backoff curve to maintain reasonable API response times.
 func WithMaxDelay(d time.Duration) Option {
 	return func(c *Config) {
-		c.MaxDelay = d
+		if d >= 0 {
+			c.MaxDelay = d
+		}
 	}
 }
 
@@ -265,6 +269,9 @@ func doWithValueWithConfig[T any](ctx context.Context, fn func(ctx context.Conte
 // Constraints: An internal calculation helper.
 // Thread-safety: Relies on `math/rand/v2` which handles concurrent random draws safely.
 func calculateDelay(cfg *Config, attempt int) time.Duration {
+	if cfg.InitialDelay <= 0 || cfg.MaxDelay <= 0 {
+		return 0
+	}
 	var delay time.Duration
 	switch cfg.Strategy {
 	case StrategyConstant:
@@ -272,12 +279,14 @@ func calculateDelay(cfg *Config, attempt int) time.Duration {
 	case StrategyExponential:
 		// Cap attempt at 62 to prevent math.Pow(2, 63) from overflowing float64 -> int64 duration casting
 		safeAttempt := attempt
-		if safeAttempt > 62 {
+		if safeAttempt < 0 {
+			safeAttempt = 0
+		} else if safeAttempt > 62 {
 			safeAttempt = 62
 		}
 		multiplier := math.Pow(2, float64(safeAttempt))
 		calc := float64(cfg.InitialDelay) * multiplier
-		if calc > float64(cfg.MaxDelay) {
+		if calc >= float64(cfg.MaxDelay) {
 			delay = cfg.MaxDelay
 		} else {
 			delay = time.Duration(calc)

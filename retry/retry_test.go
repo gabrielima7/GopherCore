@@ -900,3 +900,49 @@ func TestWithRetryIfNil(t *testing.T) {
 		t.Fatalf("expected 2 calls, got %d", calls)
 	}
 }
+
+func TestCalculateDelayOverflowAndNegativeBounds(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	// Prevent float64(2^63) -> int64 overflow to math.MinInt64 when MaxDelay == math.MaxInt64.
+	overflowCfg := &Config{
+		InitialDelay: 2 * time.Nanosecond,
+		MaxDelay:     time.Duration(math.MaxInt64),
+		Strategy:     StrategyExponential,
+		Jitter:       false,
+	}
+	if got := calculateDelay(overflowCfg, 62); got != time.Duration(math.MaxInt64) {
+		t.Fatalf("expected MaxInt64, got %v", got)
+	}
+
+	// Negative InitialDelay or MaxDelay returns 0.
+	if got := calculateDelay(&Config{InitialDelay: -1 * time.Second, MaxDelay: 5 * time.Second, Strategy: StrategyExponential}, 0); got != 0 {
+		t.Fatalf("expected 0 for negative InitialDelay, got %v", got)
+	}
+	if got := calculateDelay(&Config{InitialDelay: 100 * time.Millisecond, MaxDelay: -1 * time.Second, Strategy: StrategyExponential}, 0); got != 0 {
+		t.Fatalf("expected 0 for negative MaxDelay, got %v", got)
+	}
+
+	// Negative attempt clamps to 0 and returns InitialDelay.
+	negAttemptCfg := &Config{
+		InitialDelay: 100 * time.Millisecond,
+		MaxDelay:     5 * time.Second,
+		Strategy:     StrategyExponential,
+		Jitter:       false,
+	}
+	if got := calculateDelay(negAttemptCfg, -1); got != 100*time.Millisecond {
+		t.Fatalf("expected 100ms for negative attempt, got %v", got)
+	}
+
+	// Negative option values are ignored and preserve defaults.
+	def := defaultConfig()
+	cfg := defaultConfig()
+	WithInitialDelay(-1 * time.Second)(&cfg)
+	WithMaxDelay(-1 * time.Second)(&cfg)
+	if cfg.InitialDelay != def.InitialDelay {
+		t.Fatalf("expected default InitialDelay %v, got %v", def.InitialDelay, cfg.InitialDelay)
+	}
+	if cfg.MaxDelay != def.MaxDelay {
+		t.Fatalf("expected default MaxDelay %v, got %v", def.MaxDelay, cfg.MaxDelay)
+	}
+}
