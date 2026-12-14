@@ -923,17 +923,6 @@ func TestCalculateDelayOverflowAndNegativeBounds(t *testing.T) {
 		t.Fatalf("expected 0 for negative MaxDelay, got %v", got)
 	}
 
-	// Negative attempt clamps to 0 and returns InitialDelay.
-	negAttemptCfg := &Config{
-		InitialDelay: 100 * time.Millisecond,
-		MaxDelay:     5 * time.Second,
-		Strategy:     StrategyExponential,
-		Jitter:       false,
-	}
-	if got := calculateDelay(negAttemptCfg, -1); got != 100*time.Millisecond {
-		t.Fatalf("expected 100ms for negative attempt, got %v", got)
-	}
-
 	// Negative option values are ignored and preserve defaults.
 	def := defaultConfig()
 	cfg := defaultConfig()

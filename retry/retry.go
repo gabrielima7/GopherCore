@@ -279,9 +279,7 @@ func calculateDelay(cfg *Config, attempt int) time.Duration {
 	case StrategyExponential:
 		// Cap attempt at 62 to prevent math.Pow(2, 63) from overflowing float64 -> int64 duration casting
 		safeAttempt := attempt
-		if safeAttempt < 0 {
-			safeAttempt = 0
-		} else if safeAttempt > 62 {
+		if safeAttempt > 62 {
 			safeAttempt = 62
 		}
 		multiplier := math.Pow(2, float64(safeAttempt))
