@@ -134,9 +134,7 @@ func CORSMiddleware(allowedOrigins, allowedMethods, allowedHeaders []string) fun
 				return
 			}
 			origin := r.Header.Get("Origin")
-			if !allowAll {
-				w.Header().Add("Vary", "Origin")
-			}
+			w.Header().Add("Vary", "Origin")
 
 			if origin != "" && (allowAll || originsSet[origin]) {
 				// We use w.Header().Set() for canonicalization
