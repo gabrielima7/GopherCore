@@ -154,7 +154,7 @@ func CORSMiddleware(allowedOrigins, allowedMethods, allowedHeaders []string) fun
 			}
 
 			// Preflight requests (OPTIONS) shouldn't reach the actual API handlers. Break the chain.
-			if r.Method == http.MethodOptions && origin != "" {
+			if r.Method == http.MethodOptions && origin != "" && r.Header.Get("Access-Control-Request-Method") != "" {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}

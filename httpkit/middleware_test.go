@@ -99,11 +99,15 @@ func TestCORSMiddleware(t *testing.T) {
 		if rr.Header().Get("Access-Control-Allow-Origin") != "" {
 			t.Fatal("expected no CORS origin header for disallowed origin")
 		}
+		if !slices.Contains(rr.Header().Values("Vary"), "Origin") {
+			t.Fatalf("expected Vary: Origin for disallowed origin, got %v", rr.Header().Values("Vary"))
+		}
 	})
 
 	t.Run("preflight", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "/", nil)
 		req.Header.Set("Origin", "https://example.com")
+		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 
@@ -244,6 +248,9 @@ func TestCORSWildcard(t *testing.T) {
 	if rr.Header().Get("Access-Control-Allow-Credentials") == "true" {
 		t.Fatal("expected wildcard CORS to omit credentials")
 	}
+	if !slices.Contains(rr.Header().Values("Vary"), "Origin") {
+		t.Fatalf("expected wildcard CORS to set Vary: Origin, got %v", rr.Header().Values("Vary"))
+	}
 }
 
 func TestNoOriginHeader(t *testing.T) {
@@ -262,6 +269,9 @@ func TestNoOriginHeader(t *testing.T) {
 
 	if rr.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatal("expected no CORS headers without Origin")
+	}
+	if !slices.Contains(rr.Header().Values("Vary"), "Origin") {
+		t.Fatalf("expected Vary: Origin without Origin header, got %v", rr.Header().Values("Vary"))
 	}
 }
 
@@ -348,6 +358,9 @@ func TestMiddleware_TableDriven(t *testing.T) {
 				req := httptest.NewRequest(tt.method, "/", nil)
 				if tt.origin != "" {
 					req.Header.Set("Origin", tt.origin)
+				}
+				if tt.method == http.MethodOptions {
+					req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 				}
 				rr := httptest.NewRecorder()
 				corsHandler.ServeHTTP(rr, req)
@@ -512,57 +525,33 @@ func TestCORSMiddlewareVaryAndNonCORSOption(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	nextCalled := false
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		nextCalled = true
-		w.WriteHeader(http.StatusOK)
-	})
-	allowlist := CORSMiddleware([]string{"https://example.com"}, []string{"GET"}, []string{"Content-Type"})(next)
-	wildcard := CORSMiddleware([]string{"*"}, []string{"GET"}, []string{"Content-Type"})(next)
-
-	for _, tc := range []struct {
-		name    string
-		handler http.Handler
-		origin  string
-		wantACA string
-	}{
-		{"allowlist no origin", allowlist, "", ""},
-		{"allowlist disallowed", allowlist, "https://evil.com", ""},
-		{"wildcard no origin", wildcard, "", ""},
-		{"wildcard with origin", wildcard, "https://anything.com", "*"},
-	} {
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		if tc.origin != "" {
-			req.Header.Set("Origin", tc.origin)
-		}
-		rr := httptest.NewRecorder()
-		tc.handler.ServeHTTP(rr, req)
-		if !slices.Contains(rr.Header().Values("Vary"), "Origin") || rr.Header().Get("Access-Control-Allow-Origin") != tc.wantACA {
-			t.Fatalf("%s: got Vary=%v ACAO=%q", tc.name, rr.Header().Values("Vary"), rr.Header().Get("Access-Control-Allow-Origin"))
-		}
-	}
+	handler := CORSMiddleware([]string{"https://example.com"}, []string{"GET"}, []string{"Content-Type"})(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			nextCalled = true
+			w.WriteHeader(http.StatusOK)
+		}),
+	)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Set("Origin", "https://example.com")
 	rr := httptest.NewRecorder()
 	rr.Header().Add("Vary", "Accept-Encoding")
-	allowlist.ServeHTTP(rr, req)
+	handler.ServeHTTP(rr, req)
 	if vary := rr.Header().Values("Vary"); !slices.Contains(vary, "Accept-Encoding") || !slices.Contains(vary, "Origin") {
 		t.Fatalf("preserve Vary: got %v", vary)
 	}
 
-	nextCalled = false
-	rr = httptest.NewRecorder()
-	allowlist.ServeHTTP(rr, httptest.NewRequest(http.MethodOptions, "/", nil))
-	if rr.Code != http.StatusOK || !nextCalled {
-		t.Fatalf("non-CORS OPTIONS: got code=%d nextCalled=%v", rr.Code, nextCalled)
-	}
-
-	nextCalled = false
-	preflight := httptest.NewRequest(http.MethodOptions, "/", nil)
-	preflight.Header.Set("Origin", "https://example.com")
-	rr = httptest.NewRecorder()
-	allowlist.ServeHTTP(rr, preflight)
-	if rr.Code != http.StatusNoContent || nextCalled {
-		t.Fatalf("CORS OPTIONS: got code=%d nextCalled=%v", rr.Code, nextCalled)
+	// OPTIONS without Origin and same-origin OPTIONS without Access-Control-Request-Method reach next.
+	for _, origin := range []string{"", "https://example.com"} {
+		nextCalled = false
+		r := httptest.NewRequest(http.MethodOptions, "/", nil)
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		rr = httptest.NewRecorder()
+		handler.ServeHTTP(rr, r)
+		if rr.Code != http.StatusOK || !nextCalled {
+			t.Fatalf("non-preflight OPTIONS (origin=%q): got code=%d nextCalled=%v", origin, rr.Code, nextCalled)
+		}
 	}
 }
