@@ -7,6 +7,7 @@ import (
 	"go.uber.org/goleak"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"golang.org/x/time/rate"
@@ -98,11 +99,15 @@ func TestCORSMiddleware(t *testing.T) {
 		if rr.Header().Get("Access-Control-Allow-Origin") != "" {
 			t.Fatal("expected no CORS origin header for disallowed origin")
 		}
+		if !slices.Contains(rr.Header().Values("Vary"), "Origin") {
+			t.Fatalf("expected Vary: Origin for disallowed origin, got %v", rr.Header().Values("Vary"))
+		}
 	})
 
 	t.Run("preflight", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "/", nil)
 		req.Header.Set("Origin", "https://example.com")
+		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 
@@ -243,6 +248,9 @@ func TestCORSWildcard(t *testing.T) {
 	if rr.Header().Get("Access-Control-Allow-Credentials") == "true" {
 		t.Fatal("expected wildcard CORS to omit credentials")
 	}
+	if !slices.Contains(rr.Header().Values("Vary"), "Origin") {
+		t.Fatalf("expected wildcard CORS to set Vary: Origin, got %v", rr.Header().Values("Vary"))
+	}
 }
 
 func TestNoOriginHeader(t *testing.T) {
@@ -261,6 +269,9 @@ func TestNoOriginHeader(t *testing.T) {
 
 	if rr.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatal("expected no CORS headers without Origin")
+	}
+	if !slices.Contains(rr.Header().Values("Vary"), "Origin") {
+		t.Fatalf("expected Vary: Origin without Origin header, got %v", rr.Header().Values("Vary"))
 	}
 }
 
@@ -347,6 +358,9 @@ func TestMiddleware_TableDriven(t *testing.T) {
 				req := httptest.NewRequest(tt.method, "/", nil)
 				if tt.origin != "" {
 					req.Header.Set("Origin", tt.origin)
+				}
+				if tt.method == http.MethodOptions {
+					req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 				}
 				rr := httptest.NewRecorder()
 				corsHandler.ServeHTTP(rr, req)
@@ -505,4 +519,39 @@ func TestMiddleware_TableDriven(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestCORSMiddlewareVaryAndNonCORSOption(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	nextCalled := false
+	handler := CORSMiddleware([]string{"https://example.com"}, []string{"GET"}, []string{"Content-Type"})(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			nextCalled = true
+			w.WriteHeader(http.StatusOK)
+		}),
+	)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Origin", "https://example.com")
+	rr := httptest.NewRecorder()
+	rr.Header().Add("Vary", "Accept-Encoding")
+	handler.ServeHTTP(rr, req)
+	if vary := rr.Header().Values("Vary"); !slices.Contains(vary, "Accept-Encoding") || !slices.Contains(vary, "Origin") {
+		t.Fatalf("preserve Vary: got %v", vary)
+	}
+
+	// OPTIONS without Origin and same-origin OPTIONS without Access-Control-Request-Method reach next.
+	for _, origin := range []string{"", "https://example.com"} {
+		nextCalled = false
+		r := httptest.NewRequest(http.MethodOptions, "/", nil)
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		rr = httptest.NewRecorder()
+		handler.ServeHTTP(rr, r)
+		if rr.Code != http.StatusOK || !nextCalled {
+			t.Fatalf("non-preflight OPTIONS (origin=%q): got code=%d nextCalled=%v", origin, rr.Code, nextCalled)
+		}
+	}
 }

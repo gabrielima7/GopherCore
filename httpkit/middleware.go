@@ -134,6 +134,7 @@ func CORSMiddleware(allowedOrigins, allowedMethods, allowedHeaders []string) fun
 				return
 			}
 			origin := r.Header.Get("Origin")
+			w.Header().Add("Vary", "Origin")
 
 			if origin != "" && (allowAll || originsSet[origin]) {
 				// We use w.Header().Set() for canonicalization
@@ -145,7 +146,6 @@ func CORSMiddleware(allowedOrigins, allowedMethods, allowedHeaders []string) fun
 				} else {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
-					w.Header().Set("Vary", "Origin")
 				}
 				w.Header().Set("Access-Control-Allow-Methods", methodsStr)
 				w.Header().Set("Access-Control-Allow-Headers", headersStr)
@@ -154,7 +154,7 @@ func CORSMiddleware(allowedOrigins, allowedMethods, allowedHeaders []string) fun
 			}
 
 			// Preflight requests (OPTIONS) shouldn't reach the actual API handlers. Break the chain.
-			if r.Method == http.MethodOptions {
+			if r.Method == http.MethodOptions && origin != "" && r.Header.Get("Access-Control-Request-Method") != "" {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
