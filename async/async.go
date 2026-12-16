@@ -6,6 +6,7 @@ package async
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"sync"
@@ -232,7 +233,7 @@ Loop:
 
 	// Prioritize specific worker errors (including recovered panics) over context cancellation.
 	for _, err := range errs {
-		if err != nil && err != context.Canceled && err != context.DeadlineExceeded {
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			return results, err
 		}
 	}

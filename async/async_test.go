@@ -5,6 +5,7 @@ import (
 
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -842,5 +843,32 @@ func TestGo_MultipleOnPanicCallbacks(t *testing.T) {
 	}
 	if count.Load() != 2 {
 		t.Fatalf("expected 2 callbacks to run, got %d", count.Load())
+	}
+}
+
+func TestMapWrappedContextErrorDoesNotShadowWorkerError(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	tests := []struct {
+		name   string
+		ctxErr error
+	}{
+		{name: "wrapped context.Canceled", ctxErr: context.Canceled},
+		{name: "wrapped context.DeadlineExceeded", ctxErr: context.DeadlineExceeded},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workerErr := errors.New("worker boom")
+			_, err := Map(context.Background(), []int{0, 1}, 2, func(_ context.Context, item int) (int, error) {
+				if item == 0 {
+					return 0, fmt.Errorf("wrapped: %w", tt.ctxErr)
+				}
+				return 0, workerErr
+			})
+			if !errors.Is(err, workerErr) {
+				t.Fatalf("expected %v, got %v", workerErr, err)
+			}
+		})
 	}
 }
