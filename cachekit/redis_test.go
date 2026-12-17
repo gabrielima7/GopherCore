@@ -91,6 +91,29 @@ func TestRedisCache(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "NegativeTTL",
+			run: func(t *testing.T) {
+				for _, ttl := range []time.Duration{redis.KeepTTL, -time.Second} {
+					if err := cache.Set(ctx, "key_neg_existing", []byte("val"), time.Minute); err != nil {
+						t.Fatalf("Set positive TTL failed: %v", err)
+					}
+					if err := cache.Set(ctx, "key_neg_existing", []byte("new"), ttl); err != nil {
+						t.Fatalf("Set negative TTL (%v) failed: %v", ttl, err)
+					}
+					if _, err := cache.Get(ctx, "key_neg_existing"); !errors.Is(err, cachekit.ErrCacheMiss) {
+						t.Errorf("ttl %v existing key: expected ErrCacheMiss, got %v", ttl, err)
+					}
+
+					if err := cache.Set(ctx, "key_neg_missing", []byte("val"), ttl); err != nil {
+						t.Fatalf("Set negative TTL (%v) on missing key failed: %v", ttl, err)
+					}
+					if _, err := cache.Get(ctx, "key_neg_missing"); !errors.Is(err, cachekit.ErrCacheMiss) {
+						t.Errorf("ttl %v missing key: expected ErrCacheMiss, got %v", ttl, err)
+					}
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {

@@ -38,11 +38,10 @@ func NewRedisCache(client *redis.Client) *RedisCache {
 // Thread-safety: Safe for concurrent use.
 // Internal Logic Deep-Dive: We map directly to the `go-redis` `Set` method which transparently handles executing the underlying Redis `SET` command. The duration parameter maps safely to Redis' native `PX` expiration capabilities without custom logic.
 func (c *RedisCache) Set(ctx context.Context, key string, value []byte, expiration time.Duration) error {
-	err := c.client.Set(ctx, key, value, expiration).Err()
-	if err != nil {
-		return err
+	if expiration < 0 {
+		return c.Delete(ctx, key)
 	}
-	return nil
+	return c.client.Set(ctx, key, value, expiration).Err()
 }
 
 // Get retrieves a value from the Redis cache.
