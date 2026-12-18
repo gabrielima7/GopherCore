@@ -50,15 +50,19 @@ func InitSDK(ctx context.Context, serviceName string) (func(context.Context) err
 		return nil, err
 	}
 
-	res, err := resourceMerge(
-		resource.Default(),
-		resource.NewWithAttributes(
-			resource.Default().SchemaURL(),
-			semconv.ServiceNameKey.String(serviceName),
-		),
-	)
-	if err != nil {
-		return nil, err
+	res := resource.Default()
+	if serviceName != "" {
+		var err error
+		res, err = resourceMerge(
+			res,
+			resource.NewWithAttributes(
+				res.SchemaURL(),
+				semconv.ServiceNameKey.String(serviceName),
+			),
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// 1. Initialize Traces

@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/exporters/prometheus"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 )
 
 func TestInitSDK(t *testing.T) {
@@ -181,5 +182,38 @@ func TestInitSDK_MetricExporterErrorPreservesGlobalTracerProvider(t *testing.T) 
 	}
 	if got := otel.GetTracerProvider(); got != sentinelTP {
 		t.Fatalf("expected global TracerProvider to remain unchanged on metric exporter failure")
+	}
+}
+
+func TestInitSDK_EmptyServiceNamePreservesDefault(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"), goleak.IgnoreTopFunction("go.opentelemetry.io/otel/sdk/trace.(*batchSpanProcessor).processQueue"))
+
+	prevTP := otel.GetTracerProvider()
+	prevMP := otel.GetMeterProvider()
+	prevProp := otel.GetTextMapPropagator()
+	defer func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetMeterProvider(prevMP)
+		otel.SetTextMapPropagator(prevProp)
+	}()
+
+	t.Setenv("OTEL_SERVICE_NAME", "env-service")
+
+	shutdown, err := InitSDK(context.Background(), "")
+	if err != nil {
+		t.Fatalf("InitSDK() unexpected error: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	_, span := otel.GetTracerProvider().Tracer("test").Start(context.Background(), "op")
+	defer span.End()
+
+	ro, ok := span.(sdktrace.ReadOnlySpan)
+	if !ok {
+		t.Fatalf("expected sdktrace.ReadOnlySpan, got %T", span)
+	}
+	val, found := ro.Resource().Set().Value(semconv.ServiceNameKey)
+	if !found || val.AsString() != "env-service" {
+		t.Fatalf("expected service.name %q, got found=%v val=%q", "env-service", found, val.AsString())
 	}
 }
