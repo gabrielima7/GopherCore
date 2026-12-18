@@ -197,23 +197,30 @@ func TestInitSDK_EmptyServiceNamePreservesDefault(t *testing.T) {
 		otel.SetTextMapPropagator(prevProp)
 	}()
 
-	t.Setenv("OTEL_SERVICE_NAME", "env-service")
+	wantVal, wantFound := resource.Default().Set().Value(semconv.ServiceNameKey)
+	if !wantFound || wantVal.AsString() == "" {
+		t.Fatalf("expected non-empty default service.name, got found=%v val=%q", wantFound, wantVal.AsString())
+	}
 
 	shutdown, err := InitSDK(context.Background(), "")
 	if err != nil {
 		t.Fatalf("InitSDK() unexpected error: %v", err)
 	}
-	defer func() { _ = shutdown(context.Background()) }()
 
 	_, span := otel.GetTracerProvider().Tracer("test").Start(context.Background(), "op")
 	defer span.End()
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = shutdown(shutdownCtx)
+	}()
 
 	ro, ok := span.(sdktrace.ReadOnlySpan)
 	if !ok {
 		t.Fatalf("expected sdktrace.ReadOnlySpan, got %T", span)
 	}
 	val, found := ro.Resource().Set().Value(semconv.ServiceNameKey)
-	if !found || val.AsString() != "env-service" {
-		t.Fatalf("expected service.name %q, got found=%v val=%q", "env-service", found, val.AsString())
+	if !found || val.AsString() != wantVal.AsString() {
+		t.Fatalf("expected service.name %q, got found=%v val=%q", wantVal.AsString(), found, val.AsString())
 	}
 }
