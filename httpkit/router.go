@@ -260,6 +260,9 @@ func parseOptions(opts ...RouterOption) RouterConfig {
 			opt(&cfg)
 		}
 	}
+	if cfg.MetricsPath != "" && cfg.MetricsPath[0] != '/' {
+		cfg.MetricsPath = "/" + cfg.MetricsPath
+	}
 	return cfg
 }
 

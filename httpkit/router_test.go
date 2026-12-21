@@ -694,3 +694,20 @@ func TestNewRouterFractionalRateLimitAllowsBurstOne(t *testing.T) {
 		t.Fatalf("expected immediate second request to be rate-limited, got %d", rr.Code)
 	}
 }
+
+func TestWithMetricsPath_NormalizesMissingLeadingSlash(t *testing.T) {
+	defer goleak.VerifyNone(t)
+	r := NewRouter(
+		WithMetricsPath("internal/metrics"),
+		WithRateLimit(1, 1),
+	)
+
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/internal/metrics", nil)
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("request %d: expected 200 OK for normalized metrics path, got %d", i+1, rr.Code)
+		}
+	}
+}
